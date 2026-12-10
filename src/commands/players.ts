@@ -11,9 +11,9 @@ import { getUsersArray, User } from "../utils/mafia/user";
 import { Setup } from "../utils/setup";
 import { Instance } from "../utils/instance";
 import { channelOf, findRunningGame } from "../utils/mafia/context";
-import { getActiveGameDocs } from "../utils/mafia/gameCache";
+import { getActiveGameDocs, getGameDocs } from "../utils/mafia/gameCache";
 
-const Format = z.union([ z.literal('complete'), z.literal('gxe'), z.literal('wr'), z.literal('alphabetical'), z.literal('pronouns') ]);
+const Format = z.union([ z.literal('complete'), z.literal('gxe'), z.literal('wr'), z.literal('alphabetical'), z.literal('pronouns'), z.literal('games') ]);
 
 module.exports = {
     data: [
@@ -58,6 +58,10 @@ module.exports = {
                             {
                                 name: "pronouns",
                                 value: "pronouns"
+                            },
+                            {
+                                name: "games",
+                                value: "games",
                             }
                         ])
                 )
@@ -73,7 +77,7 @@ module.exports = {
                     .description('Show players of a current game or signups by specifying a game.')
                     .argument('[day]', 'which day to show from (during running game)', fromZod(z.coerce.number().min(1).max(100)))
                     .option('-g, --game <name>', 'which game to show signups from', fromZod(z.string().min(1).max(100)))
-                    .option('-f, --format <type>', 'types: complete, gxe, wr, alphabetical, pronouns', fromZod(Format))
+                    .option('-f, --format <type>', 'types: complete, gxe, wr, alphabetical, pronouns, games', fromZod(Format))
             }
         },
         {
@@ -207,6 +211,24 @@ async function handlePlayerList(interaction: Event<ChatInputCommandInteraction |
 
     if((format == 'gxe' || format == 'wr') && stats == false) throw new Error("No stats!");
 
+    const gamesPlayed = new Map<string, number>();
+
+    if(format == 'games') {
+        const allGames = await getGameDocs(interaction.instance.id);
+
+        for(const doc of allGames) {
+            const data = doc.data();
+            if(data?.state != 'completed' && data?.state != 'counting') continue;
+
+            const signups = data.signups as string[] | undefined;
+            if(!Array.isArray(signups)) continue;
+
+            for(const id of new Set(signups)) {
+                gamesPlayed.set(id, (gamesPlayed.get(id) ?? 0) + 1);
+            }
+        }
+    }
+
     const embed = new EmbedBuilder()
         .setTitle(typeof reference == 'string' || day == null ? "Players - " + users.length : "Players » Day " + day ) 
         .setColor(Colors.Purple)
@@ -227,6 +249,10 @@ async function handlePlayerList(interaction: Event<ChatInputCommandInteraction |
                     return user.nickname + (stat ? " (" + stat.wr + ")" : " (N/A)");
                 case 'pronouns':
                     return user.nickname + (user.pronouns ?  " (" + user.pronouns + ")" : "");
+                case 'games': {
+                    const count = gamesPlayed.get(user.id) ?? 0;
+                    return user.nickname + " (" + (count == 0 ? "🌱" : count) + ")";
+                }
                 default:
                     return user.nickname;
             }
