@@ -66,7 +66,7 @@ module.exports = {
         const global = ctx?.state;
 
         const user = await getUser(interaction.user.id, interaction.instance);
-        if(ctx == undefined || global == undefined || user == undefined || !global.players.find(player => player.id == user.id)) {
+        if(ctx == undefined || global == undefined || user == undefined) {
             if(interaction.type == 'reaction') {
                 return;
             } else {
@@ -74,12 +74,27 @@ module.exports = {
             }
         }
 
+        const player = global.players.find(p => p.id == user.id);
+        const coach = player == undefined
+            ? (await gameRef(interaction.instance, ctx.game.id).collection('coaches').doc(user.id).get()).data() as { channel: string, player?: string | null } | undefined
+            : undefined;
+
+        if(player == undefined && coach == undefined) {
+            if(interaction.type == 'reaction') {
+                return;
+            } else {
+                throw new Error("You're not in this game!");
+            }
+        }
+
+        const targetChannelId = player ? user.channel : coach?.channel;
+
         const db = firebaseAdmin.getFirestore();
 
         if((interaction.type != 'text' && interaction.type != 'reaction' && interaction.isChatInputCommand()) || (interaction.type == 'text' && interaction.program.getOptionValue('send'))) {
             const channelId = (interaction.type != 'text' && interaction.isChatInputCommand()) ? interaction.channelId :  interaction.message.channelId;
 
-            if(channelId != user.channel) throw new Error("Must be run in dead chat!");
+            if(channelId != targetChannelId) throw new Error("Must be run in dead chat!");
             
             let sendTo = (interaction.type != 'text' && interaction.isChatInputCommand())  ? interaction.options.getString('send') : interaction.program.getOptionValue('send') as string;
 
@@ -87,11 +102,15 @@ module.exports = {
 
             sendTo = sendTo == 'mafia' ? sendTo : 'DM';
 
-            const alignment = global.players.find(player => player.id == user.id)?.alignment;
+            if(!player) {
+                if(sendTo == 'mafia') throw new Error("Not allowed! Coaches can only send notes to the player's DM channel.");
+            } else {
+                const alignment = player.alignment;
 
-            if(alignment === undefined) throw new Error("Alignment not found.");
+                if(alignment === undefined) throw new Error("Alignment not found.");
 
-            if(alignment != 'mafia' && sendTo == 'mafia') throw new Error("Not allowed! You're not mafia!");
+                if(alignment != 'mafia' && sendTo == 'mafia') throw new Error("Not allowed! You're not mafia!");
+            }
 
             await gameRef(interaction.instance, ctx.game.id).collection('notes').doc(user.id).set({
                 sendTo,
@@ -116,9 +135,10 @@ module.exports = {
         if(interaction.type == 'text' || interaction.type == 'reaction' ? interaction.message.channelId != ctx.gameSetup.main.id : interaction.channelId != ctx.gameSetup.main.id) return;
 
         const ref = gameRef(interaction.instance, ctx.game.id).collection('notes').doc(user.id); 
-        const sendTo = ((await ref.get()).data()?.sendTo ?? 'DM') as 'DM' | 'mafia';
+        const sendTo = player ? ((await ref.get()).data()?.sendTo ?? 'DM') as 'DM' | 'mafia' : 'DM';
 
-        const channel = setup.secondary.guild.channels.cache.get(user.channel ?? "");
+        const channel = setup.secondary.guild.channels.cache.get(targetChannelId ?? "")
+            ?? await setup.secondary.guild.channels.fetch(targetChannelId ?? "").catch(() => undefined);
         if(channel == undefined || !(channel.type == ChannelType.GuildText)) throw new Error("Channel not found.");
 
         const mafiaChannel = ctx.gameSetup.mafia;
