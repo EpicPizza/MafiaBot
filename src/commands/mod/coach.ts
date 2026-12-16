@@ -6,9 +6,10 @@ import { removeReactions } from "../../discord/helpers";
 import { firebaseAdmin } from "../../utils/firebase";
 import { findGameForChannel } from "../../utils/mafia/context";
 import { getActiveGameDocs } from "../../utils/mafia/gameCache";
+import { gameRef } from "../../utils/mafia/games";
 import { onjoin, type RoleQueue } from "../../utils/mafia/invite";
 import { editOverwrites } from "../../utils/mafia/main";
-import { getUserByName } from "../../utils/mafia/user";
+import { getUserByChannel, getUserByName } from "../../utils/mafia/user";
 import { Subcommand } from "../../utils/subcommands";
 import { fromZod } from '../../utils/text';
 
@@ -65,13 +66,26 @@ export const CoachCommand = {
         const user = await getUserByName(nickname, interaction.instance, true);
         if(!user || (user.state != 1 && user.state != 6)) throw new Error("Player not found.");
 
-        const [deadMember, mafiaMember, queued] = await Promise.all([
+        const [deadMember, mafiaMember, queued, coachedPlayer] = await Promise.all([
             setup.secondary.guild.members.fetch(user.id).catch(() => undefined),
             setup.tertiary.guild.members.fetch(user.id).catch(() => undefined),
             firebaseAdmin.getFirestore()
                 .collection('instances').doc(interaction.instance.id)
                 .collection('roles').where('id', '==', user.id).get(),
+            getUserByChannel(channel.id, interaction.instance),
         ]);
+
+        // Resolve the game that owns this DM channel (works both before and after game start).
+        const gameId = activeGames.find(doc => doc.data().channels?.dms == channel.parentId)?.id
+            ?? (await findGameForChannel(interaction.instance, channel.id))?.game.id
+            ?? (activeGames.length == 1 && !activeGames[0].data().channels?.dms ? activeGames[0].id : undefined);
+
+        if(gameId != undefined) {
+            await gameRef(interaction.instance, gameId).collection('coaches').doc(user.id).set({
+                channel: channel.id,
+                player: coachedPlayer?.id ?? null,
+            });
+        }
 
         // Clear any pending spectator invites so joining later won't re-add spectator.
         await Promise.all(queued.docs.map(async doc => {
@@ -106,8 +120,6 @@ export const CoachCommand = {
                 await interaction.message.react("✅");
             }
         } else {
-            const ctx = await findGameForChannel(interaction.instance, channel.id);
-
             await onjoin({
                 id: user.id,
                 server: "secondary",
@@ -115,7 +127,7 @@ export const CoachCommand = {
                 permissions: {
                     channel: channel.id,
                 },
-                game: ctx?.game.id ?? null,
+                game: gameId ?? null,
             }, interaction.instance);
 
             const invite = await setup.secondary.guild.invites.create(channel, { unique: true });
