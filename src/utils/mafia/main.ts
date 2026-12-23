@@ -12,7 +12,7 @@ import { GameSetup, Signups, getGameByID, getGameByName, getGameSetup, refreshSi
 import { onjoin } from "./invite";
 import { User, getPlayerObjects, getUser, getUsersArray } from "./user";
 import { Instance } from "../instance";
-import { createGameState, isAliveAnywhere, isGameStarted, settingsRef, stateRef } from "./state";
+import { canSpectate, createGameState, getCoachIds, isGameStarted, settingsRef, stateRef } from "./state";
 import { channelOf, clearRunningCache, getGameContext, getRunningGame, getRunningGames, labelReplies, updateCachedContext, clearCachedContext, type GameContext } from "./context";
 import { pruneRoleQueue } from "./invite";
 import { refreshVoteBoard } from "./voteBoard";
@@ -700,7 +700,7 @@ export async function setMafiaSpectator(mafiaPlayer: GuildMember | undefined, id
     const { instance, gameSetup } = ctx;
     const setup = instance.setup;
 
-    const spectate = !(await isAliveAnywhere(id, instance, ctx.game.id));
+    const spectate = await canSpectate(id, instance, ctx.game.id);
     
     if(mafiaPlayer) {
         await revokeMafiaAccess(mafiaPlayer.id, setup, gameSetup.mafia);
@@ -742,11 +742,45 @@ export async function clearPlayer(id: string, ctx: GameContext) {
 
     if(player) promises.push(player.roles.remove(ctx.gameSetup.alive));
 
-    if(deadPlayer && !(await isAliveAnywhere(id, instance, ctx.game.id))) {
+    if(deadPlayer && await canSpectate(id, instance, ctx.game.id)) {
         promises.push(deadPlayer.roles.add(setup.secondary.spec));
     }
 
     promises.push(setMafiaSpectator(mafiaPlayer, id, userProfile, ctx, true));
+
+    const results = await Promise.allSettled(promises);
+
+    const fails = results.filter(result => result.status == "rejected");
+
+    if(fails.length > 0) {
+        console.log(fails);
+
+        throw new Error(fails.reduce<string>((accum, current) => accum + (current as unknown as PromiseRejectedResult).reason + "\n", ""));
+    }
+}
+
+export async function clearCoach(id: string, ctx: GameContext) {
+    const { instance } = ctx;
+    const setup = instance.setup;
+
+    const promises = [] as Promise<any>[];
+
+    promises.push(revokeMafiaAccess(id, setup, ctx.gameSetup.mafia));
+
+    if(await canSpectate(id, instance, ctx.game.id)) {
+        const [deadMember, mafiaMember] = await Promise.all([
+            setup.secondary.guild.members.fetch(id).catch(() => undefined),
+            setup.tertiary.guild.members.fetch(id).catch(() => undefined),
+        ]);
+
+        if(deadMember && !deadMember.roles.cache.has(setup.secondary.spec.id)) {
+            promises.push(deadMember.roles.add(setup.secondary.spec));
+        }
+
+        if(mafiaMember && !mafiaMember.roles.cache.has(setup.tertiary.spec.id)) {
+            promises.push(mafiaMember.roles.add(setup.tertiary.spec));
+        }
+    }
 
     const results = await Promise.allSettled(promises);
 
@@ -813,6 +847,13 @@ export async function endGame(interaction: ChatInputCommandInteraction | ButtonI
 
     for(let i = 0; i < game.signups.length; i++) {
         promises.push(clearPlayer(game.signups[i], ctx));
+    }
+
+    const signups = new Set(game.signups);
+    for(const coach of getCoachIds(game.coaches)) {
+        if(signups.has(coach)) continue;
+
+        promises.push(clearCoach(coach, ctx));
     }
 
     const results = await Promise.allSettled(promises);

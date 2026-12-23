@@ -101,6 +101,44 @@ export async function isAliveAnywhere(id: string, instance: Instance, except?: s
     });
 }
 
+export interface Coach {
+    id: string,
+    player: string | null,
+}
+
+export function getCoachIds(coaches: (Coach | string)[] | undefined): string[] {
+    return [...new Set((coaches ?? []).map(coach => typeof coach == 'string' ? coach : coach.id))];
+}
+
+export function getCoachesForPlayer(coaches: (Coach | string)[] | undefined, playerId: string): string[] {
+    return [...new Set((coaches ?? [])
+        .filter((coach): coach is Coach => typeof coach != 'string' && coach.player == playerId)
+        .map(coach => coach.id))];
+}
+
+// Whether someone is coaching any active game. `except` skips a game that is ending.
+export async function isCoachingAnywhere(id: string, instance: Instance, except?: string | null) {
+    const games = await getActiveGameDocs(instance.id);
+
+    return games.some(game => {
+        if(game.id == except) return false;
+
+        const coaches = game.data().coaches as (Coach | string)[] | undefined;
+
+        return getCoachIds(coaches).includes(id);
+    });
+}
+
+// Someone alive in a started game or coaching an active game gets no spectator access until they're out of every game.
+export async function canSpectate(id: string, instance: Instance, except?: string | null) {
+    const [alive, coaching] = await Promise.all([
+        isAliveAnywhere(id, instance, except),
+        isCoachingAnywhere(id, instance, except),
+    ]);
+
+    return !alive && !coaching;
+}
+
 // Reads instance settings (admins). Game data is loaded separately as a GameContext.
 export async function loadGlobal(instanceId: string, db: Firestore): Promise<Global | undefined> {
     const ref = settingsRef(instanceId, db);

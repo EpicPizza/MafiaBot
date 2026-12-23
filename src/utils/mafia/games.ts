@@ -8,7 +8,7 @@ import { firebaseAdmin } from "../firebase";
 import { getSetup } from "../setup";
 import { getPlayerObjects, getUser } from "./user";
 import { Instance } from "../instance";
-import { isGameStarted } from "./state";
+import { isGameStarted, type Coach } from "./state";
 import { getActiveGameDocs, getGameDoc, getGameDocs } from "./gameCache";
 
 export interface Signups {
@@ -32,6 +32,7 @@ export interface Signups {
     }
     confirmations: string[],
     mods: string[],
+    coaches?: (Coach | string)[], // missing on games created before coaches were persisted
     extensions?: string[], // missing on games created before extensions were per game
     hammer?: boolean,
     days: number,
@@ -427,6 +428,7 @@ export async function createGame(interaction: ChatInputCommandInteraction | Text
         state: 'active',
         pinned: null,
         mods: [],
+        coaches: [],
         extensions: [],
         hammer: true,
         start: null,

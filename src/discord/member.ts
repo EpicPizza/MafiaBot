@@ -5,7 +5,7 @@ import { editOverwrites } from "../utils/mafia/main";
 import { RoleQueue } from '../utils/mafia/invite';
 import { getAuthority } from '../utils/instance';
 import { getRunningGames } from '../utils/mafia/context';
-import { isAliveAnywhere } from "../utils/mafia/state";
+import { canSpectate } from "../utils/mafia/state";
 import { getGameByID } from "../utils/mafia/games";
 
 export async function guildMemberUpdateHandler(...[oldMember, newMember]: ClientEvents[Events.GuildMemberUpdate]) {
@@ -104,8 +104,8 @@ export async function guildMemberAddHanlder(...[member]: ClientEvents[Events.Gui
         const roles = queued.filter(isCurrent);
         const stale = queued.length - roles.length;
 
-        // Never make someone a spectator while they're alive in a game.
-        const alive = roles.some(queue => queue.roles.add?.includes("spectator")) && await isAliveAnywhere(member.id, instance);
+        // Never make someone a spectator while they're alive in a game or coaching an active game.
+        const blockSpectator = roles.some(queue => queue.roles.add?.includes("spectator")) && !(await canSpectate(member.id, instance));
 
         for(let i = 0; i < roles.length; i++) {
             const queue: RoleQueue = roles[i];
@@ -119,7 +119,7 @@ export async function guildMemberAddHanlder(...[member]: ClientEvents[Events.Gui
                 message += "Game: " + (game?.name ?? queue.game) + "\n\n";
             }
 
-            const addNames = alive ? queue.roles.add?.filter(role => role != "spectator") : queue.roles.add;
+            const addNames = blockSpectator ? queue.roles.add?.filter(role => role != "spectator") : queue.roles.add;
 
             const addRoles = addNames?.map(role => guild.roles.cache.find(cachedRole => cachedRole.name == role)).filter(role => role != undefined) ?? [];
             const removeRoles = queue.roles.remove?.map(role => guild.roles.cache.find(cachedRole => cachedRole.name == role)).filter(role => role != undefined) ?? [];
@@ -158,14 +158,14 @@ export async function guildMemberAddHanlder(...[member]: ClientEvents[Events.Gui
             ]});
         }
 
-        if(stale > 0 || alive) {
+        if(stale > 0 || blockSpectator) {
             await setup.secondary.logs.send({ embeds: [
                 new EmbedBuilder()
                     .setTitle('Invite Entry Skipped')
                     .setColor(Colors.Orange)
                     .setDescription(`${name.substring(0, 1).toUpperCase() + name.substring(1)} Server - <@${member.id}>\n\n`
                         + (stale > 0 ? `Ignored ${stale} stale entr${stale == 1 ? "y" : "ies"} from another or an older game.\n` : "")
-                        + (alive ? "Did not add spectator role, they're alive in a game." : ""))
+                        + (blockSpectator ? "Did not add spectator role, they're alive in or coaching a game." : ""))
             ]});
         }
 

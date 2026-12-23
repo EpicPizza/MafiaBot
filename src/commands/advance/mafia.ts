@@ -69,15 +69,32 @@ export const MafiaCommand = {
 
         if(!user) throw new Error("Player not found.");
 
-        const inServer = await addMafiaPlayer({ id: user.id, alignment: null }, ctx);
+        const { inServer, coaches } = await addMafiaPlayer({ id: user.id, alignment: null }, ctx);
 
-        if(inServer) {
-            await gameSetup.spec.send("<@" + interaction.user.id + "> " + user.nickname + " has been given access to mafia chat.");
-        } else {
-            const invite = await setup.tertiary.guild.invites.create(gameSetup.mafia, { unique: true });
+        const coachUsers = await Promise.all(coaches.map(async coach => ({
+            ...coach,
+            name: (await getUser(coach.id, interaction.instance))?.nickname ?? `<@${coach.id}>`,
+        })));
 
-            await gameSetup.spec.send("<@" + interaction.user.id + "> " + user.nickname + " is not in the mafia server, here is the invite link for mafia server (they'll get access when they join): \nhttps://discord.com/invite/" + invite.code);
+        const addedNames = [
+            ...(inServer ? [user.nickname] : []),
+            ...coachUsers.filter(coach => coach.inServer).map(coach => `${coach.name} (coach)`),
+        ];
+        const missingNames = [
+            ...(!inServer ? [user.nickname] : []),
+            ...coachUsers.filter(coach => !coach.inServer).map(coach => `${coach.name} (coach)`),
+        ];
+
+        const lines = [] as string[];
+        if(addedNames.length > 0) {
+            lines.push(`${addedNames.join(", ")} ${addedNames.length == 1 ? "has" : "have"} been given access to mafia chat.`);
         }
+        if(missingNames.length > 0) {
+            const invite = await setup.tertiary.guild.invites.create(gameSetup.mafia, { unique: true });
+            lines.push(`${missingNames.join(", ")} ${missingNames.length == 1 ? "is" : "are"} not in the mafia server, here is the invite link for mafia server (they'll get access when they join): \nhttps://discord.com/invite/${invite.code}`);
+        }
+
+        await gameSetup.spec.send("<@" + interaction.user.id + "> " + lines.join("\n"));
 
         if(interaction.type != 'text') {
             await interaction.editReply({ content: "Mafia added."});

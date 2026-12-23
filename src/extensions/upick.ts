@@ -12,7 +12,7 @@ import { archiveChannels, deleteInvites, getStartedSignups, setupDeadPlayer, vie
 import { getPlayerObjects, getUserByName } from "../utils/mafia/user";
 import { checkMod } from "../utils/mod";
 import { Instance } from "../utils/instance";
-import { isAliveAnywhere, isGameStarted } from "../utils/mafia/state";
+import { canSpectate, isGameStarted } from "../utils/mafia/state";
 
 //Note: Errors are handled by bot, you can throw anywhere and the bot will put it in an ephemeral reply or message where applicable.
 
@@ -288,8 +288,8 @@ async function cleanupLeftPlayer(id: string, instance: Instance, playersRole: Ro
     if(player.deadPlayer) {
         await player.deadPlayer.roles.remove(playersRole);
 
-        // Someone who left this pregame for a game that's now running stays out of spectator.
-        if(!(await isAliveAnywhere(id, instance))) await player.deadPlayer.roles.add(setup.secondary.spec);
+        // Someone who left this pregame for a game that's now running (or is coaching one) stays out of spectator.
+        if(await canSpectate(id, instance)) await player.deadPlayer.roles.add(setup.secondary.spec);
     }
 
     const channel = await setup.secondary.guild.channels.fetch(player.userProfile.channel ?? "").catch(() => null);

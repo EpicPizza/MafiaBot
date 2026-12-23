@@ -11,7 +11,7 @@ import { getUser, getUsers } from "../../utils/mafia/user";
 import { Setup, getSetup } from "../../utils/setup";
 import { Subinteraction } from "../../utils/subcommands";
 import { Instance } from "../../utils/instance";
-import { stateRef } from "../../utils/mafia/state";
+import { getCoachesForPlayer, stateRef } from "../../utils/mafia/state";
 import { getCommandGame, type GameContext } from "../../utils/mafia/context";
 import type { Player } from "../../utils/mafia/main";
 
@@ -126,28 +126,22 @@ export const ConfirmAlignmentsButton = {
     }
 } satisfies Subinteraction;
 
-export async function addMafiaPlayer(player: Player, ctx: GameContext): Promise<boolean> {
+export async function grantMafiaChatAccess(id: string, ctx: GameContext): Promise<boolean> {
     const { instance, gameSetup } = ctx;
 
-    const mafiaMember = await instance.setup.tertiary.guild.members.fetch(player.id).catch(() => undefined);
-
-    const user = await getUser(player.id, instance);
-
-    if(user == undefined || user.channel == null) throw new Error("User not found/setup.");
-
-    const channel = await instance.setup.secondary.guild.channels.fetch(user.channel).catch(() => null) as TextChannel | null;
-
-    if(channel == null) throw new Error("Channel not found.");
+    const mafiaMember = await instance.setup.tertiary.guild.members.fetch(id).catch(() => undefined);
 
     if(mafiaMember?.joinedTimestamp) {
-        await mafiaMember.roles.remove(instance.setup.tertiary.spec);
+        if(mafiaMember.roles.cache.has(instance.setup.tertiary.spec.id)) {
+            await mafiaMember.roles.remove(instance.setup.tertiary.spec);
+        }
         await grantMafiaAccess(mafiaMember.id, instance.setup, gameSetup.mafia);
 
         return true;
     } else {
         // not in the mafia server yet, grant mafia channel permissions once they join
         await onjoin({
-            id: user.id,
+            id,
             server: "tertiary",
             roles: {},
             permissions: {
@@ -158,4 +152,26 @@ export async function addMafiaPlayer(player: Player, ctx: GameContext): Promise<
 
         return false;
     }
+}
+
+export async function addMafiaPlayer(player: Player, ctx: GameContext): Promise<{ inServer: boolean, coaches: { id: string, inServer: boolean }[] }> {
+    const { instance } = ctx;
+
+    const user = await getUser(player.id, instance);
+
+    if(user == undefined || user.channel == null) throw new Error("User not found/setup.");
+
+    const channel = await instance.setup.secondary.guild.channels.fetch(user.channel).catch(() => null) as TextChannel | null;
+
+    if(channel == null) throw new Error("Channel not found.");
+
+    const inServer = await grantMafiaChatAccess(user.id, ctx);
+
+    const coachIds = getCoachesForPlayer(ctx.game.coaches, user.id).filter(id => id != user.id);
+    const coaches = await Promise.all(coachIds.map(async id => ({
+        id,
+        inServer: await grantMafiaChatAccess(id, ctx),
+    })));
+
+    return { inServer, coaches };
 }
