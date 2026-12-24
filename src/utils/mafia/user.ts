@@ -164,6 +164,18 @@ export async function editUser(id: string, options: { nickname?: string, pronoun
     })
 }
 
+export type AccountState = Extract<User['state'], 1 | 2 | 6>;
+
+export async function setUserState(id: string, state: AccountState, instance: Instance) {
+    const db = firebaseAdmin.getFirestore();
+
+    const ref = db.collection('instances').doc(instance.id).collection('users').doc(id);
+
+    await ref.update({
+        state: state,
+    });
+}
+
 export async function getUser(id: string, instance: Instance): Promise<User | undefined> {
     const db = firebaseAdmin.getFirestore();
 

@@ -4,7 +4,7 @@ import { fromZod } from "../../utils/text";
 import { z } from "zod";
 import { Event, TextCommand } from "../../discord";
 import { firebaseAdmin } from "../../utils/firebase";
-import { createUser, editUser, getUser, getUserByName, User } from "../../utils/mafia/user";
+import { AccountState, createUser, editUser, getUser, getUserByName, setUserState, User } from "../../utils/mafia/user";
 import { Subcommand } from "../../utils/subcommands";
 import { removeReactions } from "../../discord/helpers";
 import client from "../../discord/client";
@@ -257,6 +257,98 @@ export const SetAlias = {
 
         if(interaction.type != 'text') {
             await interaction.editReply({ content: "Alias set."});
+        } else {
+            await removeReactions(interaction.message);
+
+            await interaction.message.react("✅");
+        }
+    }
+} satisfies Subcommand;
+
+const accountStateMap: Record<string, AccountState> = {
+    '1': 1,
+    'active': 1,
+    '2': 2,
+    'imported': 2,
+    '6': 6,
+    'locked': 6,
+};
+
+const accountStateLabels: Record<AccountState, string> = {
+    1: 'active',
+    2: 'imported',
+    6: 'locked',
+};
+
+export const StateCommand = {
+    name: "state",
+    subcommand: true,
+
+    slash: new SlashCommandSubcommandBuilder()
+        .setName('state')
+        .setDescription("Set the state of a player's account.")
+        .addStringOption(option =>
+            option
+                .setName('player')
+                .setDescription('Nickname, @mention, or ID of the account.')
+                .setRequired(true)
+                .setAutocomplete(true)
+        )
+        .addStringOption(option =>
+            option
+                .setName('state')
+                .setDescription('State to set the account to.')
+                .setRequired(true)
+                .addChoices(
+                    { name: 'active (1)', value: '1' },
+                    { name: 'imported (2)', value: '2' },
+                    { name: 'locked (6)', value: '6' },
+                )
+        ),
+    text: () => {
+        return new Command()
+            .name('state')
+            .description("Set the state of a player's account.")
+            .argument('<player>', 'nickname, @mention, or ID of the account', fromZod(z.string().min(1).max(100)))
+            .argument('<state>', 'state to set (active/1, imported/2, locked/6)', fromZod(z.string().min(1).max(20)));
+    },
+
+    execute: async (interaction: Event<TextCommand | ChatInputCommandInteraction>) => {
+        interaction.inInstance();
+
+        if(!interaction.instance.global.admin.includes(interaction.user.id)) throw new Error("You don't have permission to do this!");
+
+        if(interaction.type != 'text') {
+            await interaction.deferReply({ ephemeral: true });
+        } else {
+            await interaction.message.react("<a:loading:1256150236112621578>");
+        }
+
+        const playerInput = interaction.type == 'text' ? interaction.program.processedArgs[0] as string : interaction.options.getString('player', true);
+        const stateInput = interaction.type == 'text' ? interaction.program.processedArgs[1] as string : interaction.options.getString('state', true);
+
+        const state = accountStateMap[stateInput.trim().toLowerCase()];
+        if(state == undefined) throw new Error("Invalid state. Use active (1), imported (2), or locked (6).");
+
+        const mentionMatch = playerInput.match(/^<@!?(\d+)>$/);
+        let user: User | undefined;
+
+        if(mentionMatch) {
+            user = await getUser(mentionMatch[1], interaction.instance);
+        } else {
+            user = await getUserByName(playerInput, interaction.instance, true);
+            if(!user) {
+                user = await getUser(playerInput, interaction.instance);
+            }
+        }
+
+        if(!user) throw new Error("Player not found.");
+        if(user.state == 3 || user.state == 4) throw new Error("Cannot change state of a reserved nickname or alias.");
+
+        await setUserState(user.id, state, interaction.instance);
+
+        if(interaction.type != 'text') {
+            await interaction.editReply({ content: `Set **${user.nickname}**'s state to **${accountStateLabels[state]}** (${state}).` });
         } else {
             await removeReactions(interaction.message);
 
