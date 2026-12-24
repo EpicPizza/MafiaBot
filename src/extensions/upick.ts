@@ -8,11 +8,11 @@ import { Extension, ExtensionInteraction } from "../utils/extensions";
 import { firebaseAdmin } from "../utils/firebase";
 import { GameSetup, getGameByID, Signups, getGameByName, getGameSetup } from "../utils/mafia/games";
 import { onjoin } from "../utils/mafia/invite";
-import { archiveChannels, deleteInvites, getStartedSignups, setupDeadPlayer, viewOverwrites } from "../utils/mafia/main";
-import { getPlayerObjects, getUserByName } from "../utils/mafia/user";
+import { archiveChannels, deleteInvites, getStartedSignups, setupCoachOnChannel, setupDeadPlayer, viewOverwrites } from "../utils/mafia/main";
+import { getPlayerObjects, getUser, getUserByName } from "../utils/mafia/user";
 import { checkMod } from "../utils/mod";
 import { Instance } from "../utils/instance";
-import { canSpectate, isGameStarted } from "../utils/mafia/state";
+import { canSpectate, getCoachIds, getCoachesForPlayer, isGameStarted } from "../utils/mafia/state";
 
 //Note: Errors are handled by bot, you can throw anywhere and the bot will put it in an ephemeral reply or message where applicable.
 
@@ -235,6 +235,23 @@ module.exports = {
 
             await Promise.all(players.map(player => player.deadPlayer?.roles.remove(playersRole)));
             await Promise.all(players.map(player => player.deadPlayer?.roles.add(setup.secondary.spec)));
+
+            const coachIds = getCoachIds(check.coaches).filter(id => !check.signups.includes(id));
+            await Promise.all(coachIds.map(async coachId => {
+                if(!(await canSpectate(coachId, instance, check.id))) return;
+
+                const [deadMember, mafiaMember] = await Promise.all([
+                    setup.secondary.guild.members.fetch(coachId).catch(() => undefined),
+                    setup.tertiary.guild.members.fetch(coachId).catch(() => undefined),
+                ]);
+
+                if(deadMember && !deadMember.roles.cache.has(setup.secondary.spec.id)) {
+                    await deadMember.roles.add(setup.secondary.spec);
+                }
+                if(mafiaMember && !mafiaMember.roles.cache.has(setup.tertiary.spec.id)) {
+                    await mafiaMember.roles.add(setup.tertiary.spec);
+                }
+            }));
 
             await archiveChannels(instance, revertSetup.dms, check.id);
         } else if(command.name == "add") {
@@ -463,9 +480,11 @@ async function pregameSetupPlayer(player: Awaited<ReturnType<typeof getPlayerObj
 
         const dm = await client.users.cache.get(player.userProfile.id)?.createDM();
 
-        if(!dm) return await gameSetup.spec.send("Unable to send dms to " + player.userProfile.nickname + ".");
-
-        dm.send("Join the Dead Chat server to play in mafia! Here's a server invite: \nhttps://discord.com/invite/" + invite.code);
+        if(!dm) {
+            await gameSetup.spec.send("Unable to send dms to " + player.userProfile.nickname + ".");
+        } else {
+            dm.send("Join the Dead Chat server to play in mafia! Here's a server invite: \nhttps://discord.com/invite/" + invite.code);
+        }
     } else if(newPlayer) {
         await player.deadPlayer.roles.add(playersRole);
 
@@ -479,4 +498,22 @@ async function pregameSetupPlayer(player: Awaited<ReturnType<typeof getPlayerObj
 
         await channel.send(signupMessage);
     }
+
+    const coachIds = getCoachesForPlayer(game.coaches, player.userProfile.id).filter(id => id != player.userProfile.id);
+    await Promise.all(coachIds.map(async coachId => {
+        const { deadInvite } = await setupCoachOnChannel(coachId, channel, instance, game.id);
+        if(deadInvite == null) return;
+
+        const coachUser = await getUser(coachId, instance);
+        const coachName = coachUser?.nickname ?? `<@${coachId}>`;
+
+        const dm = await client.users.fetch(coachId).then(user => user.createDM()).catch(() => undefined);
+        const sent = dm
+            ? await dm.send(`You're coaching ${player.userProfile.nickname} in ${game.name}! Join the Dead Chat server to access their DM channel:\n${deadInvite}`).then(() => true).catch(() => false)
+            : false;
+
+        if(!sent) {
+            await gameSetup.spec.send(`Unable to send dms to coach ${coachName} (for ${player.userProfile.nickname}). Dead Chat invite:\n${deadInvite}`);
+        }
+    }));
 }

@@ -116,20 +116,24 @@ export function getCoachesForPlayer(coaches: (Coach | string)[] | undefined, pla
         .map(coach => coach.id))];
 }
 
-// Whether someone is coaching any active game. `except` skips a game that is ending.
+// Whether someone is coaching any started game. `except` skips a game that is ending.
 export async function isCoachingAnywhere(id: string, instance: Instance, except?: string | null) {
-    const games = await getActiveGameDocs(instance.id);
-
-    return games.some(game => {
+    const games = (await getActiveGameDocs(instance.id)).filter(game => {
         if(game.id == except) return false;
 
         const coaches = game.data().coaches as (Coach | string)[] | undefined;
 
         return getCoachIds(coaches).includes(id);
     });
+
+    if(games.length == 0) return false;
+
+    const states = await Promise.all(games.map(game => stateCollection(instance.id, game.id).doc('game').get()));
+
+    return states.some(state => (state.data() as GameState | undefined)?.started == true);
 }
 
-// Someone alive in a started game or coaching an active game gets no spectator access until they're out of every game.
+// Someone alive in or coaching a started game gets no spectator access until they're out of every started game.
 export async function canSpectate(id: string, instance: Instance, except?: string | null) {
     const [alive, coaching] = await Promise.all([
         isAliveAnywhere(id, instance, except),

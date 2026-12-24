@@ -18,7 +18,7 @@ export async function standardAutocomplete(interaction: Event<AutocompleteIntera
         await interaction.respond(
             filtered.map(choice => ({ name: choice.name, value: choice.name })),
         );
-    } else if(focusedValue.name == "player" || focusedValue.name == "for") {
+    } else if(focusedValue.name == "player" || focusedValue.name == "for" || focusedValue.name == "coach") {
         const nicknames = await getAllNicknames(interaction.instance);
         
         const filtered = nicknames.filter(choice => choice.toLowerCase().startsWith(focusedValue.value.toLowerCase())).slice(0, 25);

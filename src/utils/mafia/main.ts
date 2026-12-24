@@ -8,13 +8,12 @@ import { getExtensions } from "../extensions";
 import { firebaseAdmin } from "../firebase";
 import { clearFiles } from "../google/doc";
 import { type Setup } from "../setup";
-import { GameSetup, Signups, getGameByID, getGameByName, getGameSetup, refreshSignup, setChatPermissions } from "./games";
-import { onjoin } from "./invite";
+import { GameSetup, Signups, gameRef, getGameByID, getGameByName, getGameSetup, refreshSignup, setChatPermissions } from "./games";
+import { onjoin, pruneRoleQueue, type RoleQueue } from "./invite";
 import { User, getPlayerObjects, getUser, getUsersArray } from "./user";
 import { Instance } from "../instance";
-import { canSpectate, createGameState, getCoachIds, isGameStarted, settingsRef, stateRef } from "./state";
+import { canSpectate, createGameState, getCoachIds, getCoachesForPlayer, isGameStarted, settingsRef, stateRef } from "./state";
 import { channelOf, clearRunningCache, getGameContext, getRunningGame, getRunningGames, labelReplies, updateCachedContext, clearCachedContext, type GameContext } from "./context";
-import { pruneRoleQueue } from "./invite";
 import { refreshVoteBoard } from "./voteBoard";
 import { getActiveGameDocs } from "./gameCache";
 
@@ -360,7 +359,7 @@ async function setTag(userProfile: User, player: GuildMember) {
     });
 }
 
-export async function setupPlayer(id: string, ctx: GameContext) {
+export async function setupPlayer(id: string, ctx: GameContext): Promise<TextChannel> {
     const { instance, gameSetup } = ctx;
     const setup = instance.setup;
 
@@ -414,9 +413,9 @@ export async function setupPlayer(id: string, ctx: GameContext) {
 
         const dm = await client.users.cache.get(id)?.createDM();
 
-        if(!dm) return await gameSetup.spec.send("Unable to send dms to " + userProfile.nickname + ".");
-
-        if(pings) {
+        if(!dm) {
+            await gameSetup.spec.send("Unable to send dms to " + userProfile.nickname + ".");
+        } else if(pings) {
             await dm.send("Join the Dead Chat server to play in mafia! Here's a server invite: \nhttps://discord.com/invite/" + invite.code);
         }
     } else if(newPlayer) {
@@ -425,6 +424,111 @@ export async function setupPlayer(id: string, ctx: GameContext) {
         channel.send("Welcome <@" + userProfile.id + ">! Check out the pins in the main mafia channel if you're still unsure how to play. You can also ask questions here to the game mod.");
     } else {
         await channel.permissionOverwrites.create(userProfile.id, editOverwrites());
+    }
+
+    return channel;
+}
+
+function ignoreNotFound(e: any) {
+    if(e?.code == 5) return; // NOT_FOUND (e.g. concurrently deleted by pruneRoleQueue)
+
+    throw e;
+}
+
+// Clear any pending spectator invites so joining later won't re-add spectator.
+export async function clearPendingSpectatorInvites(userId: string, instance: Instance) {
+    const queued = await firebaseAdmin.getFirestore()
+        .collection('instances').doc(instance.id)
+        .collection('roles').where('id', '==', userId).get();
+
+    await Promise.all(queued.docs.map(async doc => {
+        const data = doc.data() as RoleQueue;
+        if(!data.roles?.add?.includes("spectator")) return;
+
+        const remaining = data.roles.add.filter(role => role != "spectator");
+        const hasOtherWork = remaining.length > 0 || (data.roles.remove?.length ?? 0) > 0 || data.permissions != undefined || data.message != undefined;
+
+        if(hasOtherWork) {
+            await doc.ref.update({ "roles.add": remaining }).catch(ignoreNotFound);
+        } else {
+            await doc.ref.delete().catch(ignoreNotFound);
+        }
+    }));
+}
+
+export async function setupCoachOnChannel(coachId: string, channel: TextChannel, instance: Instance, gameId: string | null): Promise<{ deadInvite: string | null }> {
+    const setup = instance.setup;
+
+    const [deadMember, mafiaMember] = await Promise.all([
+        setup.secondary.guild.members.fetch(coachId).catch(() => undefined),
+        setup.tertiary.guild.members.fetch(coachId).catch(() => undefined),
+        clearPendingSpectatorInvites(coachId, instance),
+    ]);
+
+    if(mafiaMember?.roles.cache.has(setup.tertiary.spec.id)) {
+        await mafiaMember.roles.remove(setup.tertiary.spec);
+    }
+
+    if(deadMember) {
+        if(deadMember.roles.cache.has(setup.secondary.spec.id)) {
+            await deadMember.roles.remove(setup.secondary.spec);
+        }
+
+        await channel.permissionOverwrites.edit(deadMember.id, editOverwrites(), { type: OverwriteType.Member });
+
+        return { deadInvite: null };
+    } else {
+        const existing = await firebaseAdmin.getFirestore()
+            .collection('instances').doc(instance.id)
+            .collection('roles')
+            .where('id', '==', coachId)
+            .where('server', '==', 'secondary')
+            .where('game', '==', gameId)
+            .get();
+
+        const alreadyQueued = existing.docs.some(doc => (doc.data() as RoleQueue).permissions?.channel == channel.id);
+
+        if(!alreadyQueued) {
+            await onjoin({
+                id: coachId,
+                server: "secondary",
+                roles: {},
+                permissions: {
+                    channel: channel.id,
+                },
+                game: gameId,
+            }, instance);
+        }
+
+        const invite = await setup.secondary.guild.invites.create(channel, { unique: true });
+
+        return { deadInvite: "https://discord.com/invite/" + invite.code };
+    }
+}
+
+async function setupStartCoach(coachId: string, playerId: string, channel: TextChannel, ctx: GameContext) {
+    const { deadInvite } = await setupCoachOnChannel(coachId, channel, ctx.instance, ctx.game.id);
+
+    if(deadInvite != null) {
+        const [coachUser, playerUser] = await Promise.all([
+            getUser(coachId, ctx.instance),
+            getUser(playerId, ctx.instance),
+        ]);
+
+        const coachName = coachUser?.nickname ?? `<@${coachId}>`;
+        const playerName = playerUser?.nickname ?? `<@${playerId}>`;
+
+        const sent = pings
+            ? await client.users.fetch(coachId)
+                .then(user => user.createDM())
+                .then(dm => dm.send(`You're coaching ${playerName} in ${ctx.game.name}! Join the Dead Chat server to access their DM channel:\n${deadInvite}`))
+                .then(() => true)
+                .catch(() => false)
+            : false;
+
+        if(!sent) {
+            await ctx.gameSetup.spec.send(`Unable to send dms to coach ${coachName} (for ${playerName}). Dead Chat invite:\n${deadInvite}`);
+        }
     }
 }
 
@@ -478,6 +582,17 @@ export async function startGame(interaction: ChatInputCommandInteraction | TextC
 
     labelReplies(interaction, game.name);
 
+    // Prune stale coach entries whose coached player is no longer in signups.
+    const signupSet = new Set(game.signups);
+    const activeCoaches = (ctx.game.coaches ?? []).filter(coach =>
+        typeof coach == 'string' || coach.player == null || signupSet.has(coach.player)
+    );
+    if(activeCoaches.length != (ctx.game.coaches?.length ?? 0)) {
+        await gameRef(instance, game.id).update({ coaches: activeCoaches });
+        ctx.game.coaches = activeCoaches;
+        updateCachedContext(ctx);
+    }
+
     //at this point, things have been checked and accounted for and we can do multiple things at once now!
 
     const promises = [] as Promise<unknown>[];
@@ -504,8 +619,40 @@ export async function startGame(interaction: ChatInputCommandInteraction | TextC
     promises.push(startExtensions(ctx));
     promises.push(ctx.gameSetup.dms.permissionOverwrites.edit(setup.secondary.spec.id, viewOverwrites()));
 
+    const handledCoaches = new Set<string>();
+
     for(let i = 0; i < game.signups.length; i++) {
-        promises.push(setupPlayer(game.signups[i], ctx));
+        const signupId = game.signups[i];
+        const playerCoaches = getCoachesForPlayer(ctx.game.coaches, signupId).filter(id => id != signupId);
+        playerCoaches.forEach(coachId => handledCoaches.add(coachId));
+
+        promises.push((async () => {
+            // Set up coaches after setupPlayer moves the DM channel into gameSetup.dms so setParent won't wipe overwrites.
+            const channel = await setupPlayer(signupId, ctx);
+
+            if(playerCoaches.length > 0) {
+                await Promise.all(playerCoaches.map(coachId => setupStartCoach(coachId, signupId, channel, ctx)));
+            }
+        })());
+    }
+
+    for(const coachId of getCoachIds(ctx.game.coaches)) {
+        if(handledCoaches.has(coachId)) continue;
+
+        promises.push((async () => {
+            const [deadMember, mafiaMember] = await Promise.all([
+                setup.secondary.guild.members.fetch(coachId).catch(() => undefined),
+                setup.tertiary.guild.members.fetch(coachId).catch(() => undefined),
+                clearPendingSpectatorInvites(coachId, instance),
+            ]);
+
+            if(deadMember?.roles.cache.has(setup.secondary.spec.id)) {
+                await deadMember.roles.remove(setup.secondary.spec);
+            }
+            if(mafiaMember?.roles.cache.has(setup.tertiary.spec.id)) {
+                await mafiaMember.roles.remove(setup.tertiary.spec);
+            }
+        })());
     }
 
     const results = await Promise.allSettled(promises);
