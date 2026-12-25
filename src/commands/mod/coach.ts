@@ -92,6 +92,15 @@ async function replyMessage(interaction: Event<TextCommand | ChatInputCommandInt
     }
 }
 
+async function replySuccess(interaction: Event<TextCommand | ChatInputCommandInteraction>, slashContent: string) {
+    if(interaction.type != 'text') {
+        await interaction.editReply({ content: slashContent });
+    } else {
+        await removeReactions(interaction.message);
+        await interaction.message.react("✅");
+    }
+}
+
 export const CoachCommand = {
     name: "coach",
     subcommand: true,
@@ -337,7 +346,7 @@ export const CoachCommand = {
             const removedLive = revokedChannels.size > 0 || mafiaRevoked;
             const message = `Removed ${coachUser.nickname} as coach${coachedPlayer ? " for " + coachedPlayer.nickname : ""} in ${game.name}.${started || removedLive ? " Spectator roles were not changed." : ""}`;
 
-            await replyMessage(interaction, message);
+            await replySuccess(interaction, message);
             return;
         }
 
@@ -386,12 +395,12 @@ export const CoachCommand = {
                         coaches: FieldValue.arrayUnion({ id: coachUser.id, player: coachedPlayer.id } satisfies Coach),
                     });
 
-                    let message = `Set ${coachUser.nickname} as coach for ${coachedPlayer.nickname} in ${game.name}. They will be added to ${coachedPlayer.nickname}'s DM channel and have spectator roles removed when the game starts.`;
+                    let message = `Set ${coachUser.nickname} as coach for ${coachedPlayer.nickname} in ${game.name}.`;
                     if(!game.signups.includes(coachedPlayer.id)) {
                         message += `\nNote: ${coachedPlayer.nickname} is not signed up for ${game.name} yet.`;
                     }
 
-                    await replyMessage(interaction, message);
+                    await replySuccess(interaction, message);
                     return;
                 }
             }
@@ -425,19 +434,10 @@ export const CoachCommand = {
         }
 
         if(deadInvite == null && mafiaInvite == null) {
-            if(interaction.type != 'text') {
-                await interaction.editReply({
-                    content: `Added ${coachUser.nickname} as coach in <#${targetChannel.id}>${mafiaAdded ? " and added them to mafia chat" : ""}.`,
-                });
-            } else if(inTargetGameDm) {
-                await removeReactions(interaction.message);
-                await interaction.message.react("✅");
-            } else {
-                await removeReactions(interaction.message);
-                await interaction.reply({
-                    content: `Added ${coachUser.nickname} as coach for ${coachedPlayer?.nickname} in <#${targetChannel.id}>${mafiaAdded ? " and added them to mafia chat" : ""}.`,
-                });
-            }
+            await replySuccess(
+                interaction,
+                `Added ${coachUser.nickname} as coach in <#${targetChannel.id}>${mafiaAdded ? " and added them to mafia chat" : ""}.`,
+            );
         } else {
             const lines = [] as string[];
 
