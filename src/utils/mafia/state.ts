@@ -104,6 +104,7 @@ export async function isAliveAnywhere(id: string, instance: Instance, except?: s
 export interface Coach {
     id: string,
     player: string | null,
+    spectator?: boolean, // when true, coach retains spectator roles
 }
 
 export function getCoachIds(coaches: (Coach | string)[] | undefined): string[] {
@@ -116,14 +117,21 @@ export function getCoachesForPlayer(coaches: (Coach | string)[] | undefined, pla
         .map(coach => coach.id))];
 }
 
-// Whether someone is coaching any started game. `except` skips a game that is ending.
+// True when the user has coach entries in this game and every one of them retains spectator permissions.
+export function coachKeepsSpectator(coaches: (Coach | string)[] | undefined, coachId: string): boolean {
+    const entries = (coaches ?? []).filter(coach => (typeof coach == 'string' ? coach : coach.id) == coachId);
+
+    return entries.length > 0 && entries.every(coach => typeof coach != 'string' && coach.spectator === true);
+}
+
+// Whether someone is coaching any started game without retaining spectator permissions. `except` skips a game that is ending.
 export async function isCoachingAnywhere(id: string, instance: Instance, except?: string | null) {
     const games = (await getActiveGameDocs(instance.id)).filter(game => {
         if(game.id == except) return false;
 
         const coaches = game.data().coaches as (Coach | string)[] | undefined;
 
-        return getCoachIds(coaches).includes(id);
+        return getCoachIds(coaches).includes(id) && !coachKeepsSpectator(coaches, id);
     });
 
     if(games.length == 0) return false;
@@ -133,7 +141,7 @@ export async function isCoachingAnywhere(id: string, instance: Instance, except?
     return states.some(state => (state.data() as GameState | undefined)?.started == true);
 }
 
-// Someone alive in or coaching a started game gets no spectator access until they're out of every started game.
+// Someone alive in or coaching a started game (unless retaining spectator) gets no spectator access until they're out of every started game.
 export async function canSpectate(id: string, instance: Instance, except?: string | null) {
     const [alive, coaching] = await Promise.all([
         isAliveAnywhere(id, instance, except),

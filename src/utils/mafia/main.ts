@@ -12,7 +12,7 @@ import { GameSetup, Signups, gameRef, getGameByID, getGameByName, getGameSetup, 
 import { onjoin, pruneRoleQueue, type RoleQueue } from "./invite";
 import { User, getPlayerObjects, getUser, getUsersArray } from "./user";
 import { Instance } from "../instance";
-import { canSpectate, createGameState, getCoachIds, getCoachesForPlayer, isGameStarted, settingsRef, stateRef } from "./state";
+import { canSpectate, coachKeepsSpectator, createGameState, getCoachIds, getCoachesForPlayer, isGameStarted, settingsRef, stateRef } from "./state";
 import { channelOf, clearRunningCache, getGameContext, getRunningGame, getRunningGames, labelReplies, updateCachedContext, clearCachedContext, type GameContext } from "./context";
 import { refreshVoteBoard } from "./voteBoard";
 import { getActiveGameDocs } from "./gameCache";
@@ -456,21 +456,28 @@ export async function clearPendingSpectatorInvites(userId: string, instance: Ins
     }));
 }
 
-export async function setupCoachOnChannel(coachId: string, channel: TextChannel, instance: Instance, gameId: string | null): Promise<{ deadInvite: string | null }> {
+export async function setupCoachOnChannel(
+    coachId: string,
+    channel: TextChannel,
+    instance: Instance,
+    gameId: string | null,
+    options?: { keepSpectator?: boolean },
+): Promise<{ deadInvite: string | null }> {
     const setup = instance.setup;
+    const keepSpectator = options?.keepSpectator === true;
 
     const [deadMember, mafiaMember] = await Promise.all([
         setup.secondary.guild.members.fetch(coachId).catch(() => undefined),
         setup.tertiary.guild.members.fetch(coachId).catch(() => undefined),
-        clearPendingSpectatorInvites(coachId, instance),
+        keepSpectator ? Promise.resolve() : clearPendingSpectatorInvites(coachId, instance),
     ]);
 
-    if(mafiaMember?.roles.cache.has(setup.tertiary.spec.id)) {
+    if(!keepSpectator && mafiaMember?.roles.cache.has(setup.tertiary.spec.id)) {
         await mafiaMember.roles.remove(setup.tertiary.spec);
     }
 
     if(deadMember) {
-        if(deadMember.roles.cache.has(setup.secondary.spec.id)) {
+        if(!keepSpectator && deadMember.roles.cache.has(setup.secondary.spec.id)) {
             await deadMember.roles.remove(setup.secondary.spec);
         }
 
@@ -507,7 +514,8 @@ export async function setupCoachOnChannel(coachId: string, channel: TextChannel,
 }
 
 async function setupStartCoach(coachId: string, playerId: string, channel: TextChannel, ctx: GameContext) {
-    const { deadInvite } = await setupCoachOnChannel(coachId, channel, ctx.instance, ctx.game.id);
+    const keepSpectator = coachKeepsSpectator(ctx.game.coaches, coachId);
+    const { deadInvite } = await setupCoachOnChannel(coachId, channel, ctx.instance, ctx.game.id, { keepSpectator });
 
     if(deadInvite != null) {
         const [coachUser, playerUser] = await Promise.all([
@@ -638,6 +646,7 @@ export async function startGame(interaction: ChatInputCommandInteraction | TextC
 
     for(const coachId of getCoachIds(ctx.game.coaches)) {
         if(handledCoaches.has(coachId)) continue;
+        if(coachKeepsSpectator(ctx.game.coaches, coachId)) continue;
 
         promises.push((async () => {
             const [deadMember, mafiaMember] = await Promise.all([

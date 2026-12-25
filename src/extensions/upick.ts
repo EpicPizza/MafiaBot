@@ -12,7 +12,7 @@ import { archiveChannels, deleteInvites, getStartedSignups, setupCoachOnChannel,
 import { getPlayerObjects, getUser, getUserByName } from "../utils/mafia/user";
 import { checkMod } from "../utils/mod";
 import { Instance } from "../utils/instance";
-import { canSpectate, getCoachIds, getCoachesForPlayer, isGameStarted } from "../utils/mafia/state";
+import { canSpectate, coachKeepsSpectator, getCoachIds, getCoachesForPlayer, isGameStarted } from "../utils/mafia/state";
 
 //Note: Errors are handled by bot, you can throw anywhere and the bot will put it in an ephemeral reply or message where applicable.
 
@@ -501,7 +501,9 @@ async function pregameSetupPlayer(player: Awaited<ReturnType<typeof getPlayerObj
 
     const coachIds = getCoachesForPlayer(game.coaches, player.userProfile.id).filter(id => id != player.userProfile.id);
     await Promise.all(coachIds.map(async coachId => {
-        const { deadInvite } = await setupCoachOnChannel(coachId, channel, instance, game.id);
+        const { deadInvite } = await setupCoachOnChannel(coachId, channel, instance, game.id, {
+            keepSpectator: coachKeepsSpectator(game.coaches, coachId),
+        });
         if(deadInvite == null) return;
 
         const coachUser = await getUser(coachId, instance);

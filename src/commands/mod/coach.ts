@@ -1,6 +1,5 @@
 import { Command } from "commander";
 import { ChannelType, ChatInputCommandInteraction, Colors, EmbedBuilder, SlashCommandSubcommandBuilder, type TextChannel } from "discord.js";
-import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { Event, type TextCommand } from '../../discord';
 import client from "../../discord/client";
@@ -12,7 +11,7 @@ import { getActiveGameDocs } from "../../utils/mafia/gameCache";
 import { gameRef, getGameByName, type Signups } from "../../utils/mafia/games";
 import { type RoleQueue } from "../../utils/mafia/invite";
 import { revokeMafiaAccess, setupCoachOnChannel } from "../../utils/mafia/main";
-import { isGameStarted, type Coach } from "../../utils/mafia/state";
+import { coachKeepsSpectator, isGameStarted, type Coach } from "../../utils/mafia/state";
 import { getUser, getUserByChannel, getUserByName, type User } from "../../utils/mafia/user";
 import { Subcommand } from "../../utils/subcommands";
 import { fromZod } from '../../utils/text';
@@ -101,6 +100,23 @@ async function replySuccess(interaction: Event<TextCommand | ChatInputCommandInt
     }
 }
 
+async function upsertCoach(instance: Instance, gameId: string, entry: Coach): Promise<(Coach | string)[]> {
+    const db = firebaseAdmin.getFirestore();
+    const ref = gameRef(instance, gameId);
+
+    return await db.runTransaction(async t => {
+        const doc = await t.get(ref);
+        const existing = (doc.data()?.coaches ?? []) as (Coach | string)[];
+        const filtered = existing.filter(c => {
+            if(typeof c == 'string') return !(entry.player == null && c == entry.id);
+            return !(c.id == entry.id && c.player == entry.player);
+        });
+        const next = [...filtered, entry];
+        t.update(ref, { coaches: next });
+        return next;
+    });
+}
+
 export const CoachCommand = {
     name: "coach",
     subcommand: true,
@@ -131,6 +147,12 @@ export const CoachCommand = {
         )
         .addBooleanOption(option =>
             option
+                .setName('spectator')
+                .setDescription('Keep spectator roles instead of removing them.')
+                .setRequired(false)
+        )
+        .addBooleanOption(option =>
+            option
                 .setName('remove')
                 .setDescription('Remove this coach instead of adding them.')
                 .setRequired(false)
@@ -138,10 +160,11 @@ export const CoachCommand = {
     text: () => {
         return new Command()
             .name('coach')
-            .description('Adds, removes, or lists coaches. Run `?mod coach <coach>` in a DM channel, `?mod coach <coach> <player> [-g <game>]` before or during a game, or `?mod coach [-g <game>]` to list.')
+            .description('Adds, removes, or lists coaches. Run `?mod coach <coach>` in a DM channel, `?mod coach <coach> <player> [-g <game>] [-s]` before or during a game, or `?mod coach [-g <game>]` to list.')
             .argument('[coach]', 'nickname of coach', fromZod(z.string().min(1).max(100)))
             .argument('[for]', 'nickname of player being coached (optional inside a DM channel)', fromZod(z.string().min(1).max(100)))
             .option('-g, --game <name>', 'game name, defaults to this channel\'s game or the only active game', fromZod(z.string().min(1).max(100)))
+            .option('-s, --spectator', 'keep spectator roles instead of removing them')
             .option('-r, --remove', 'remove this coach instead of adding them');
     },
 
@@ -166,6 +189,9 @@ export const CoachCommand = {
         const gameArg = interaction.type == 'text'
             ? interaction.program.getOptionValue('game') as string | undefined ?? undefined
             : interaction.options.getString('game') ?? undefined;
+        const spectator = interaction.type == 'text'
+            ? interaction.program.getOptionValue('spectator') === true
+            : interaction.options.getBoolean('spectator') === true;
         const remove = interaction.type == 'text'
             ? interaction.program.getOptionValue('remove') === true
             : interaction.options.getBoolean('remove') === true;
@@ -194,7 +220,7 @@ export const CoachCommand = {
 
         // List mode
         if(coachArg == undefined) {
-            if(forArg != undefined || remove) throw new Error("Coach nickname must be specified.");
+            if(forArg != undefined || remove || spectator) throw new Error("Coach nickname must be specified.");
             if(game == null) throw new Error("No active game found.");
 
             const started = await isGameStarted(interaction.instance, game.id);
@@ -203,6 +229,8 @@ export const CoachCommand = {
             const lines = await Promise.all(entries.map(async entry => {
                 const coachId = typeof entry == 'string' ? entry : entry.id;
                 const playerId = typeof entry == 'string' ? null : entry.player;
+                const keepsSpec = typeof entry != 'string' && entry.spectator === true;
+                const suffix = keepsSpec ? " (spectator)" : "";
 
                 const [coachUser, playerUser] = await Promise.all([
                     getUser(coachId, interaction.instance),
@@ -210,10 +238,10 @@ export const CoachCommand = {
                 ]);
 
                 const coachName = coachUser?.nickname ?? `<@${coachId}>`;
-                if(playerId == null) return coachName;
+                if(playerId == null) return `${coachName}${suffix}`;
 
                 const playerName = playerUser?.nickname ?? `<@${playerId}>`;
-                return `${coachName} → ${playerName}`;
+                return `${coachName} → ${playerName}${suffix}`;
             }));
 
             const embed = new EmbedBuilder()
@@ -391,11 +419,15 @@ export const CoachCommand = {
                 }
 
                 if(targetChannel == null) {
-                    await gameRef(interaction.instance, game.id).update({
-                        coaches: FieldValue.arrayUnion({ id: coachUser.id, player: coachedPlayer.id } satisfies Coach),
-                    });
+                    const coachEntry: Coach = {
+                        id: coachUser.id,
+                        player: coachedPlayer.id,
+                        ...(spectator ? { spectator: true } : {}),
+                    };
 
-                    let message = `Set ${coachUser.nickname} as coach for ${coachedPlayer.nickname} in ${game.name}.`;
+                    await upsertCoach(interaction.instance, game.id, coachEntry);
+
+                    let message = `Set ${coachUser.nickname} as coach for ${coachedPlayer.nickname} in ${game.name}${spectator ? " (keeping spectator roles)" : ""}.`;
                     if(!game.signups.includes(coachedPlayer.id)) {
                         message += `\nNote: ${coachedPlayer.nickname} is not signed up for ${game.name} yet.`;
                     }
@@ -407,24 +439,26 @@ export const CoachCommand = {
         }
 
         // Live channel path
+        let updatedCoaches: (Coach | string)[] | undefined = undefined;
         if(game != null) {
             const coachEntry: Coach = {
                 id: coachUser.id,
                 player: coachedPlayer?.id ?? null,
+                ...(spectator ? { spectator: true } : {}),
             };
 
-            await gameRef(interaction.instance, game.id).update({
-                coaches: FieldValue.arrayUnion(coachEntry),
-            });
+            updatedCoaches = await upsertCoach(interaction.instance, game.id, coachEntry);
         }
 
-        const { deadInvite } = await setupCoachOnChannel(coachUser.id, targetChannel, interaction.instance, game?.id ?? null);
+        const keepSpectator = updatedCoaches != undefined ? coachKeepsSpectator(updatedCoaches, coachUser.id) : spectator;
+
+        const { deadInvite } = await setupCoachOnChannel(coachUser.id, targetChannel, interaction.instance, game?.id ?? null, { keepSpectator });
 
         let mafiaAdded = false;
         let mafiaInvite: string | null = null;
 
         if(runningCtx && coachedPlayer && await isPlayerInMafiaChat(coachedPlayer.id, runningCtx)) {
-            const inMafiaServer = await grantMafiaChatAccess(coachUser.id, runningCtx);
+            const inMafiaServer = await grantMafiaChatAccess(coachUser.id, runningCtx, { keepSpectator });
             if(inMafiaServer) {
                 mafiaAdded = true;
             } else {
@@ -436,7 +470,7 @@ export const CoachCommand = {
         if(deadInvite == null && mafiaInvite == null) {
             await replySuccess(
                 interaction,
-                `Added ${coachUser.nickname} as coach in <#${targetChannel.id}>${mafiaAdded ? " and added them to mafia chat" : ""}.`,
+                `Added ${coachUser.nickname} as coach in <#${targetChannel.id}>${mafiaAdded ? " and added them to mafia chat" : ""}${keepSpectator ? " (keeping spectator roles)" : ""}.`,
             );
         } else {
             const lines = [] as string[];
