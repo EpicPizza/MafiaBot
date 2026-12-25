@@ -1,17 +1,19 @@
 import { Command } from "commander";
-import { ChannelType, ChatInputCommandInteraction, OverwriteType, SlashCommandSubcommandBuilder } from "discord.js";
+import { ChannelType, ChatInputCommandInteraction, Colors, EmbedBuilder, SlashCommandSubcommandBuilder, type TextChannel } from "discord.js";
 import { FieldValue } from "firebase-admin/firestore";
 import { z } from "zod";
 import { Event, type TextCommand } from '../../discord';
+import client from "../../discord/client";
 import { removeReactions } from "../../discord/helpers";
 import { firebaseAdmin } from "../../utils/firebase";
-import { findGameForChannel, labelReplies, type GameContext } from "../../utils/mafia/context";
+import { Instance } from "../../utils/instance";
+import { channelOf, findGameForChannel, getGameContext, labelReplies, type GameContext } from "../../utils/mafia/context";
 import { getActiveGameDocs } from "../../utils/mafia/gameCache";
-import { gameRef } from "../../utils/mafia/games";
-import { onjoin, type RoleQueue } from "../../utils/mafia/invite";
-import { editOverwrites } from "../../utils/mafia/main";
-import { type Coach } from "../../utils/mafia/state";
-import { getUserByChannel, getUserByName } from "../../utils/mafia/user";
+import { gameRef, getGameByName, type Signups } from "../../utils/mafia/games";
+import { type RoleQueue } from "../../utils/mafia/invite";
+import { revokeMafiaAccess, setupCoachOnChannel } from "../../utils/mafia/main";
+import { isGameStarted, type Coach } from "../../utils/mafia/state";
+import { getUser, getUserByChannel, getUserByName, type User } from "../../utils/mafia/user";
 import { Subcommand } from "../../utils/subcommands";
 import { fromZod } from '../../utils/text';
 import { grantMafiaChatAccess } from "./alignments";
@@ -34,25 +36,113 @@ async function isPlayerInMafiaChat(playerId: string, ctx: GameContext): Promise<
     return queuedMafia.docs.some(doc => (doc.data() as RoleQueue).permissions?.channel == ctx.gameSetup.mafia.id);
 }
 
+async function resolveCoachGame(
+    gameArg: string | undefined,
+    channelId: string | null,
+    dmChannel: TextChannel | null,
+    activeGames: Signups[],
+    instance: Instance,
+): Promise<Signups | null> {
+    if(gameArg) {
+        return await getGameByName(gameArg, instance);
+    }
+
+    if(dmChannel) {
+        const ownerDoc = activeGames.find(g => g.channels?.dms == dmChannel.parentId);
+        if(ownerDoc) return ownerDoc;
+
+        const running = await findGameForChannel(instance, dmChannel.id);
+        if(running) return running.game;
+
+        const legacy = activeGames.filter(g => g.channels?.dms == undefined);
+        if(legacy.length == 1) return legacy[0];
+
+        return null;
+    }
+
+    const running = await findGameForChannel(instance, channelId);
+    if(running) return running.game;
+
+    if(channelId != null) {
+        const channel = client.channels.cache.get(channelId) ?? await client.channels.fetch(channelId).catch(() => null);
+        const base = channel && channel.isThread() ? channel.parent : channel;
+        const category = base && 'parentId' in base ? base.parentId : null;
+
+        const owner = activeGames.find(game =>
+            [game.channels.main, game.channels.spec, game.channels.mafia].includes(channelId) ||
+            (base != null && [game.channels.main, game.channels.spec, game.channels.mafia].includes(base.id)) ||
+            (category != null && category == game.channels.dms)
+        );
+
+        if(owner) return owner;
+    }
+
+    if(activeGames.length == 1) return activeGames[0];
+    if(activeGames.length == 0) throw new Error("No active games found.");
+
+    throw new Error("More than one active game exists (" + activeGames.map(g => g.name).join(", ") + "). Specify a game with -g or run this in the game's channels.");
+}
+
+async function replyMessage(interaction: Event<TextCommand | ChatInputCommandInteraction>, content: string) {
+    if(interaction.type != 'text') {
+        await interaction.editReply({ content });
+    } else {
+        await removeReactions(interaction.message);
+        await interaction.reply({ content });
+    }
+}
+
+async function replySuccess(interaction: Event<TextCommand | ChatInputCommandInteraction>, slashContent: string) {
+    if(interaction.type != 'text') {
+        await interaction.editReply({ content: slashContent });
+    } else {
+        await removeReactions(interaction.message);
+        await interaction.message.react("✅");
+    }
+}
+
 export const CoachCommand = {
     name: "coach",
     subcommand: true,
 
     slash: new SlashCommandSubcommandBuilder()
         .setName('coach')
-        .setDescription('Adds a coach to this DM channel and removes their spectator roles.')
+        .setDescription('Adds, removes, or lists coaches for a game.')
         .addStringOption(option =>
             option
-                .setName('player')
-                .setDescription('Nickname of the coach.')
-                .setRequired(true)
+                .setName('coach')
+                .setDescription('Nickname of the coach. Omit to list coaches.')
+                .setRequired(false)
                 .setAutocomplete(true)
+        )
+        .addStringOption(option =>
+            option
+                .setName('for')
+                .setDescription('Nickname of the player being coached (optional inside a DM channel).')
+                .setRequired(false)
+                .setAutocomplete(true)
+        )
+        .addStringOption(option =>
+            option
+                .setName('game')
+                .setDescription('Game name. Defaults to this channel\'s game or the only active game.')
+                .setRequired(false)
+                .setAutocomplete(true)
+        )
+        .addBooleanOption(option =>
+            option
+                .setName('remove')
+                .setDescription('Remove this coach instead of adding them.')
+                .setRequired(false)
         ),
     text: () => {
         return new Command()
             .name('coach')
-            .description('Adds a coach to this DM channel and removes their spectator roles. Must be run inside a DM channel.')
-            .argument('<nickname>', 'nickname of coach', fromZod(z.string().min(1).max(100)));
+            .description('Adds, removes, or lists coaches. Run `?mod coach <coach>` in a DM channel, `?mod coach <coach> <player> [-g <game>]` before or during a game, or `?mod coach [-g <game>]` to list.')
+            .argument('[coach]', 'nickname of coach', fromZod(z.string().min(1).max(100)))
+            .argument('[for]', 'nickname of player being coached (optional inside a DM channel)', fromZod(z.string().min(1).max(100)))
+            .option('-g, --game <name>', 'game name, defaults to this channel\'s game or the only active game', fromZod(z.string().min(1).max(100)))
+            .option('-r, --remove', 'remove this coach instead of adding them');
     },
 
     execute: async (interaction: Event<TextCommand | ChatInputCommandInteraction>) => {
@@ -67,105 +157,274 @@ export const CoachCommand = {
         const setup = interaction.instance.setup;
         const channel = interaction.type == 'text' ? interaction.message.channel : interaction.channel;
 
-        if(channel == null || channel.type != ChannelType.GuildText || channel.guildId != setup.secondary.guild.id) {
-            throw new Error("This command must be run inside a DM channel.");
-        }
+        const coachArg = interaction.type == 'text'
+            ? interaction.program.processedArgs[0] as string | undefined ?? undefined
+            : interaction.options.getString('coach') ?? undefined;
+        const forArg = interaction.type == 'text'
+            ? interaction.program.processedArgs[1] as string | undefined ?? undefined
+            : interaction.options.getString('for') ?? undefined;
+        const gameArg = interaction.type == 'text'
+            ? interaction.program.getOptionValue('game') as string | undefined ?? undefined
+            : interaction.options.getString('game') ?? undefined;
+        const remove = interaction.type == 'text'
+            ? interaction.program.getOptionValue('remove') === true
+            : interaction.options.getBoolean('remove') === true;
 
-        const activeGames = await getActiveGameDocs(interaction.instance.id);
+        const activeGameDocs = await getActiveGameDocs(interaction.instance.id);
+        const activeGames = activeGameDocs.map(doc => ({ ...doc.data(), id: doc.id }) as Signups);
+
         const dmCategories = new Set([
             setup.secondary.dms.id,
-            ...activeGames.map(doc => doc.data().channels?.dms as string | undefined).filter((id): id is string => id != undefined),
+            ...activeGames.map(g => g.channels?.dms).filter((id): id is string => id != undefined),
         ]);
 
-        if(channel.parentId == null || !dmCategories.has(channel.parentId)) {
-            throw new Error("This command must be run inside a DM channel.");
+        const dmChannel: TextChannel | null =
+            channel != null &&
+            channel.type == ChannelType.GuildText &&
+            channel.guildId == setup.secondary.guild.id &&
+            channel.parentId != null &&
+            dmCategories.has(channel.parentId)
+                ? channel
+                : null;
+
+        const game = await resolveCoachGame(gameArg, channelOf(interaction), dmChannel, activeGames, interaction.instance);
+        const inTargetGameDm = dmChannel != null && (game == null || dmChannel.parentId == (game.channels.dms ?? setup.secondary.dms.id));
+
+        if(game) labelReplies(interaction, game.name);
+
+        // List mode
+        if(coachArg == undefined) {
+            if(forArg != undefined || remove) throw new Error("Coach nickname must be specified.");
+            if(game == null) throw new Error("No active game found.");
+
+            const started = await isGameStarted(interaction.instance, game.id);
+            const entries = game.coaches ?? [];
+
+            const lines = await Promise.all(entries.map(async entry => {
+                const coachId = typeof entry == 'string' ? entry : entry.id;
+                const playerId = typeof entry == 'string' ? null : entry.player;
+
+                const [coachUser, playerUser] = await Promise.all([
+                    getUser(coachId, interaction.instance),
+                    playerId != null ? getUser(playerId, interaction.instance) : undefined,
+                ]);
+
+                const coachName = coachUser?.nickname ?? `<@${coachId}>`;
+                if(playerId == null) return coachName;
+
+                const playerName = playerUser?.nickname ?? `<@${playerId}>`;
+                return `${coachName} → ${playerName}`;
+            }));
+
+            const embed = new EmbedBuilder()
+                .setTitle(`Coaches » ${game.name}`)
+                .setColor(Colors.Blue)
+                .setDescription(lines.length == 0 ? "No coaches set." : lines.join("\n"))
+                .setFooter({ text: started ? "Game in progress" : "Will be added when the game starts" });
+
+            if(interaction.type != 'text') {
+                await interaction.editReply({ embeds: [embed] });
+            } else {
+                await removeReactions(interaction.message);
+                await interaction.reply({ embeds: [embed] });
+            }
+            return;
         }
 
-        // Resolve the game that owns this DM channel (by running context, per-game DM category, or legacy shared category).
-        const runningCtx = await findGameForChannel(interaction.instance, channel.id);
-        const ownerDoc = activeGames.find(doc => doc.data().channels?.dms == channel.parentId);
-        const legacyGames = activeGames.filter(doc => doc.data().channels?.dms == undefined);
+        // Resolve coach and coached player for Add and Remove modes
+        const coachUser = await getUserByName(coachArg, interaction.instance, true);
+        if(!coachUser || (coachUser.state != 1 && coachUser.state != 6)) throw new Error("Player not found.");
 
-        const gameId = runningCtx?.game.id ?? ownerDoc?.id ?? (legacyGames.length == 1 ? legacyGames[0].id : null);
-        const gameName = runningCtx?.game.name
-            ?? (ownerDoc?.data().name as string | undefined)
-            ?? (legacyGames.length == 1 ? (legacyGames[0].data().name as string | undefined) ?? null : null);
+        let coachedPlayer: User | undefined = undefined;
+        if(forArg != undefined) {
+            coachedPlayer = await getUserByName(forArg, interaction.instance, true);
+            if(!coachedPlayer || (coachedPlayer.state != 1 && coachedPlayer.state != 6)) throw new Error("Player not found.");
+        } else if(inTargetGameDm && dmChannel != null) {
+            coachedPlayer = await getUserByChannel(dmChannel.id, interaction.instance);
+        } else if(!remove) {
+            throw new Error("Specify the player being coached (`?mod coach <coach> <player>`), or run `?mod coach <coach>` inside a DM channel.");
+        }
 
-        if(gameName) labelReplies(interaction, gameName);
+        if(coachedPlayer && coachUser.id == coachedPlayer.id) {
+            throw new Error("A player cannot coach themselves.");
+        }
 
-        const nickname = interaction.type == 'text' ? interaction.program.processedArgs[0] as string : interaction.options.getString('player');
-        if(nickname == null) throw new Error("Coach nickname must be specified.");
+        // Remove mode
+        if(remove) {
+            if(game == null) throw new Error("No active game found.");
 
-        const user = await getUserByName(nickname, interaction.instance, true);
-        if(!user || (user.state != 1 && user.state != 6)) throw new Error("Player not found.");
+            const gameDoc = await gameRef(interaction.instance, game.id).get();
+            const existing = (gameDoc.data()?.coaches ?? []) as (Coach | string)[];
 
-        const [deadMember, mafiaMember, queued, coachedPlayer] = await Promise.all([
-            setup.secondary.guild.members.fetch(user.id).catch(() => undefined),
-            setup.tertiary.guild.members.fetch(user.id).catch(() => undefined),
-            firebaseAdmin.getFirestore()
+            const matchesRemoval = (c: Coach | string) => {
+                if(coachedPlayer != undefined) {
+                    return typeof c == 'string' ? c == coachUser.id : c.id == coachUser.id && c.player == coachedPlayer.id;
+                } else if(inTargetGameDm) {
+                    return typeof c == 'string' ? c == coachUser.id : c.id == coachUser.id && c.player == null;
+                } else {
+                    return typeof c == 'string' ? c == coachUser.id : c.id == coachUser.id;
+                }
+            };
+
+            const removedEntries = existing.filter(matchesRemoval);
+            const remaining = existing.filter(c => !matchesRemoval(c));
+
+            const hasDmOverwrite = inTargetGameDm && dmChannel != null && dmChannel.permissionOverwrites.cache.has(coachUser.id);
+            if(removedEntries.length == 0 && !hasDmOverwrite) {
+                throw new Error(`${coachUser.nickname} is not set as a coach${coachedPlayer ? " for " + coachedPlayer.nickname : ""} in ${game.name}.`);
+            }
+
+            if(removedEntries.length > 0) {
+                await gameRef(interaction.instance, game.id).update({ coaches: remaining });
+            }
+
+            const started = await isGameStarted(interaction.instance, game.id);
+
+            const revokedChannels = new Map<string, { channel: TextChannel, ownerId: string | null }>();
+
+            if(inTargetGameDm && dmChannel != null) {
+                const dmOwner = await getUserByChannel(dmChannel.id, interaction.instance);
+                revokedChannels.set(dmChannel.id, { channel: dmChannel, ownerId: dmOwner?.id ?? null });
+            }
+
+            await Promise.all(removedEntries.map(async entry => {
+                if(typeof entry == 'string' || entry.player == null) return;
+
+                const owner = await getUser(entry.player, interaction.instance);
+                if(!owner?.channel) return;
+
+                const fetched = await setup.secondary.guild.channels.fetch(owner.channel).catch(() => null);
+                if(fetched == null || fetched.type != ChannelType.GuildText) return;
+
+                if(started || (game.channels.dms != undefined && fetched.parentId == game.channels.dms)) {
+                    revokedChannels.set(fetched.id, { channel: fetched, ownerId: owner.id });
+                }
+            }));
+
+            await Promise.all([...revokedChannels.values()].map(async ({ channel: target, ownerId }) => {
+                if(coachUser.id == ownerId) return;
+                if(target.permissionOverwrites.cache.has(coachUser.id)) {
+                    await target.permissionOverwrites.delete(coachUser.id);
+                }
+            }));
+
+            let mafiaRevoked = false;
+            let mafiaChannelId: string | null = null;
+
+            if(started) {
+                const ctx = await getGameContext(interaction.instance, game.id);
+                mafiaChannelId = ctx.gameSetup.mafia.id;
+
+                const stillCoachesMafia = (await Promise.all(
+                    remaining
+                        .filter((c): c is Coach => typeof c != 'string' && c.id == coachUser.id && c.player != null)
+                        .map(c => isPlayerInMafiaChat(c.player!, ctx))
+                )).some(Boolean);
+
+                if(!stillCoachesMafia) {
+                    await revokeMafiaAccess(coachUser.id, setup, ctx.gameSetup.mafia);
+                    mafiaRevoked = true;
+                }
+            }
+
+            const queuedDocs = await firebaseAdmin.getFirestore()
                 .collection('instances').doc(interaction.instance.id)
-                .collection('roles').where('id', '==', user.id).get(),
-            getUserByChannel(channel.id, interaction.instance),
-        ]);
+                .collection('roles')
+                .where('id', '==', coachUser.id)
+                .where('game', '==', game.id)
+                .get();
 
-        if(gameId != null) {
+            await Promise.all(queuedDocs.docs.map(async doc => {
+                const targetId = (doc.data() as RoleQueue).permissions?.channel;
+                if(targetId == undefined) return;
+
+                if(revokedChannels.has(targetId) || (mafiaRevoked && targetId == mafiaChannelId)) {
+                    await doc.ref.delete();
+                }
+            }));
+
+            const removedLive = revokedChannels.size > 0 || mafiaRevoked;
+            const message = `Removed ${coachUser.nickname} as coach${coachedPlayer ? " for " + coachedPlayer.nickname : ""} in ${game.name}.${started || removedLive ? " Spectator roles were not changed." : ""}`;
+
+            await replySuccess(interaction, message);
+            return;
+        }
+
+        // Add mode
+        const started = game != null ? await isGameStarted(interaction.instance, game.id) : false;
+
+        let targetChannel: TextChannel | null = null;
+        let runningCtx: GameContext | undefined = undefined;
+
+        if(inTargetGameDm && dmChannel != null) {
+            targetChannel = dmChannel;
+            runningCtx = started && game != null ? await getGameContext(interaction.instance, game.id) : undefined;
+        } else {
+            if(game == null || coachedPlayer == undefined) {
+                throw new Error("Specify the player being coached (`?mod coach <coach> <player>`), or run `?mod coach <coach>` inside a DM channel.");
+            }
+
+            if(started) {
+                if(!game.signups.includes(coachedPlayer.id)) {
+                    throw new Error(`${coachedPlayer.nickname} is not in ${game.name}.`);
+                }
+
+                runningCtx = await getGameContext(interaction.instance, game.id);
+
+                if(coachedPlayer.channel == null) {
+                    throw new Error(`${coachedPlayer.nickname} does not have an active DM channel in ${game.name}.`);
+                }
+
+                const fetched = await setup.secondary.guild.channels.fetch(coachedPlayer.channel).catch(() => null);
+                if(fetched == null || fetched.type != ChannelType.GuildText) {
+                    throw new Error(`${coachedPlayer.nickname} does not have an active DM channel in ${game.name}.`);
+                }
+
+                targetChannel = fetched;
+            } else {
+                // Check if Upick pregame already opened the player's DM channel in this game's DM category.
+                if(game.channels.dms != undefined && coachedPlayer.channel != null) {
+                    const fetched = await setup.secondary.guild.channels.fetch(coachedPlayer.channel).catch(() => null);
+                    if(fetched != null && fetched.type == ChannelType.GuildText && fetched.parentId == game.channels.dms) {
+                        targetChannel = fetched;
+                    }
+                }
+
+                if(targetChannel == null) {
+                    await gameRef(interaction.instance, game.id).update({
+                        coaches: FieldValue.arrayUnion({ id: coachUser.id, player: coachedPlayer.id } satisfies Coach),
+                    });
+
+                    let message = `Set ${coachUser.nickname} as coach for ${coachedPlayer.nickname} in ${game.name}.`;
+                    if(!game.signups.includes(coachedPlayer.id)) {
+                        message += `\nNote: ${coachedPlayer.nickname} is not signed up for ${game.name} yet.`;
+                    }
+
+                    await replySuccess(interaction, message);
+                    return;
+                }
+            }
+        }
+
+        // Live channel path
+        if(game != null) {
             const coachEntry: Coach = {
-                id: user.id,
+                id: coachUser.id,
                 player: coachedPlayer?.id ?? null,
             };
 
-            await gameRef(interaction.instance, gameId).update({
+            await gameRef(interaction.instance, game.id).update({
                 coaches: FieldValue.arrayUnion(coachEntry),
             });
         }
 
-        // Clear any pending spectator invites so joining later won't re-add spectator.
-        await Promise.all(queued.docs.map(async doc => {
-            const data = doc.data() as RoleQueue;
-            if(!data.roles?.add?.includes("spectator")) return;
-
-            const remaining = data.roles.add.filter(role => role != "spectator");
-            const hasOtherWork = remaining.length > 0 || (data.roles.remove?.length ?? 0) > 0 || data.permissions != undefined || data.message != undefined;
-
-            if(hasOtherWork) {
-                await doc.ref.update({ "roles.add": remaining });
-            } else {
-                await doc.ref.delete();
-            }
-        }));
-
-        if(mafiaMember?.roles.cache.has(setup.tertiary.spec.id)) {
-            await mafiaMember.roles.remove(setup.tertiary.spec);
-        }
-
-        let deadInvite: string | null = null;
-
-        if(deadMember) {
-            if(deadMember.roles.cache.has(setup.secondary.spec.id)) {
-                await deadMember.roles.remove(setup.secondary.spec);
-            }
-
-            await channel.permissionOverwrites.edit(deadMember.id, editOverwrites(), { type: OverwriteType.Member });
-        } else {
-            await onjoin({
-                id: user.id,
-                server: "secondary",
-                roles: {},
-                permissions: {
-                    channel: channel.id,
-                },
-                game: gameId,
-            }, interaction.instance);
-
-            const invite = await setup.secondary.guild.invites.create(channel, { unique: true });
-            deadInvite = `https://discord.com/invite/${invite.code}`;
-        }
+        const { deadInvite } = await setupCoachOnChannel(coachUser.id, targetChannel, interaction.instance, game?.id ?? null);
 
         let mafiaAdded = false;
         let mafiaInvite: string | null = null;
 
         if(runningCtx && coachedPlayer && await isPlayerInMafiaChat(coachedPlayer.id, runningCtx)) {
-            const inMafiaServer = await grantMafiaChatAccess(user.id, runningCtx);
+            const inMafiaServer = await grantMafiaChatAccess(coachUser.id, runningCtx);
             if(inMafiaServer) {
                 mafiaAdded = true;
             } else {
@@ -175,37 +434,26 @@ export const CoachCommand = {
         }
 
         if(deadInvite == null && mafiaInvite == null) {
-            if(interaction.type != 'text') {
-                await interaction.editReply({
-                    content: `Added ${user.nickname} as coach in <#${channel.id}>${mafiaAdded ? " and added them to mafia chat" : ""}.`,
-                });
-            } else {
-                await removeReactions(interaction.message);
-                await interaction.message.react("✅");
-            }
+            await replySuccess(
+                interaction,
+                `Added ${coachUser.nickname} as coach in <#${targetChannel.id}>${mafiaAdded ? " and added them to mafia chat" : ""}.`,
+            );
         } else {
             const lines = [] as string[];
 
             if(deadInvite != null) {
-                lines.push(`${user.nickname} is not in the dead chat server. Here is an invite (they'll get access to <#${channel.id}> when they join):\n${deadInvite}`);
+                lines.push(`${coachUser.nickname} is not in the dead chat server. Here is an invite (they'll get access to <#${targetChannel.id}> when they join):\n${deadInvite}`);
             } else {
-                lines.push(`Added ${user.nickname} as coach in <#${channel.id}>.`);
+                lines.push(`Added ${coachUser.nickname} as coach in <#${targetChannel.id}>.`);
             }
 
             if(mafiaInvite != null) {
-                lines.push(`${user.nickname} is not in the mafia server. Here is an invite (they'll get access to mafia chat when they join):\n${mafiaInvite}`);
+                lines.push(`${coachUser.nickname} is not in the mafia server. Here is an invite (they'll get access to mafia chat when they join):\n${mafiaInvite}`);
             } else if(mafiaAdded) {
-                lines.push(`Also added ${user.nickname} to mafia chat.`);
+                lines.push(`Also added ${coachUser.nickname} to mafia chat.`);
             }
 
-            const message = lines.join("\n");
-
-            if(interaction.type != 'text') {
-                await interaction.editReply({ content: message });
-            } else {
-                await removeReactions(interaction.message);
-                await interaction.reply({ content: message });
-            }
+            await replyMessage(interaction, lines.join("\n"));
         }
     }
 } satisfies Subcommand;
