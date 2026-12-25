@@ -2,6 +2,7 @@ import { ActivityType, ClientEvents, Events } from "discord.js";
 import client from "./client";
 import { checkFutureGrace, checkFutureLock } from "../utils/mafia/timing";
 import { dumpTracking, startup } from "../utils/mafia/tracking";
+import { updateStarboard } from "../utils/starboard";
 import { getAuthority, getCachedInstances, getInstance, getInstances } from "../utils/instance";
 import { websiteListener } from "../utils/website";
 import { getRunningGames } from "../utils/mafia/context";
@@ -34,7 +35,13 @@ export async function clientReadyHandler(...[]: ClientEvents[Events.ClientReady]
                 }));
             }));
 
-            await dumpTracking();
+            const dump = await dumpTracking();
+            
+            if(dump) {
+                await Promise.all(instances.map(instance =>
+                    updateStarboard(instance, dump.messageBatch, dump.reactionBatch).catch(e => console.error(e))
+                ));
+            }
 
             if (process.env.DEV == "FALSE") client.user?.setActivity({ type: ActivityType.Watching, name: "/games", });
         } catch (e) {

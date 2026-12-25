@@ -201,6 +201,8 @@ export async function dumpTracking() {
         
         await Promise.all(extensions.map(extension => extension.onDump(compressedStats, messageBatch, reactionBatch)));
     }));
+
+    return { statsBatch: compressedStats, messageBatch, reactionBatch };
 }
 
 function reconcileStats(statsEntries: StatsAction[]) {

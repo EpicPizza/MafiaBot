@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { ChannelType, ChatInputCommandInteraction, ColorResolvable, Colors, EmbedBuilder, SlashCommandSubcommandBuilder } from "discord.js";
+import { ChatInputCommandInteraction, SlashCommandSubcommandBuilder } from "discord.js";
 import { z } from "zod";
 import { Event, type TextCommand } from '../../discord';
 import { fromZod } from '../../utils/text';
@@ -16,6 +16,7 @@ import { fetchMessage, updateSnipeMessage } from "../../utils/mafia/tracking";
 import { getWebhook } from "../../utils/webhook";
 import { archiveMessage, completeMessage, getReactions } from "../../utils/archive";
 import { getMainChatIds } from "../../utils/mafia/context";
+import { buildStarboardMessage } from "../../utils/starboard";
 
 export const RecoverCommand = {
     name: "recover",
@@ -64,19 +65,7 @@ export const RecoverCommand = {
 
         const message = await completeMessage(tracked, "reduced", true);
 
-        const tier = getTier(message.stars);
-
-        const content = tier.emoji + " **" + message.stars + "** https://discord.com/channels/" + message.guildId + "/" + message.channelId + "/" + message.id;
-
-        const embed = new EmbedBuilder()
-            .setAuthor({ name: message.nickname ?? message.username, iconURL: message.avatarURL })
-            .setFooter({ text: new Date(message.createdTimestamp).toLocaleString() })
-            .setColor(tier.color);
-
-        if(message.content.length > 0 || (message.reactions?.length ?? 0) > 0) embed.setDescription(message.content + "\n\n" + message.reactions);
-        
-        const image = message.attachments.find(attachment => 'contentType' in attachment && typeof attachment.contentType == 'string' && attachment.contentType.startsWith("image"));
-        if(image) embed.setImage(image.url);
+        const { content, embed } = buildStarboardMessage(message);
 
         // webhook.destroy();
 
@@ -91,19 +80,3 @@ export const RecoverCommand = {
         }
     }
 } satisfies Subcommand;
-
-function getTier(stars: number): { emoji: string, color: ColorResolvable } {
-    if(stars > 25) {
-        return { emoji: '🎆', color: Colors.Purple };
-    } else if(stars > 21) {
-        return { emoji: '🌠', color: Colors.Blue };
-    } else if(stars > 18) {
-        return { emoji: '✨', color: Colors.Red };
-    } else if(stars > 14) {
-        return { emoji: '💫', color: Colors.Orange };
-    } else if(stars > 10) {
-        return { emoji: '🌟', color: Colors.Yellow };
-    } else {
-        return { emoji: '⭐', color: Colors.White };
-    }
-}
