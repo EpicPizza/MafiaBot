@@ -234,7 +234,12 @@ module.exports = {
             const players = await Promise.all(check.signups.map(signup => getPlayerObjects(signup, instance)));
 
             await Promise.all(players.map(player => player.deadPlayer?.roles.remove(playersRole)));
-            await Promise.all(players.map(player => player.deadPlayer?.roles.add(setup.secondary.spec)));
+            await Promise.all(players.map(async player => {
+                if(!player.deadPlayer) return;
+                if(await canSpectate(player.userProfile.id, instance, check.id)) {
+                    await player.deadPlayer.roles.add(setup.secondary.spec);
+                }
+            }));
 
             const coachIds = getCoachIds(check.coaches).filter(id => !check.signups.includes(id));
             await Promise.all(coachIds.map(async coachId => {

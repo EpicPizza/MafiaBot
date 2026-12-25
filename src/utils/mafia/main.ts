@@ -592,10 +592,14 @@ export async function startGame(interaction: ChatInputCommandInteraction | TextC
 
     // Prune stale coach entries whose coached player is no longer in signups.
     const signupSet = new Set(game.signups);
-    const activeCoaches = (ctx.game.coaches ?? []).filter(coach =>
+    const allCoaches = ctx.game.coaches ?? [];
+    const activeCoaches = allCoaches.filter(coach =>
         typeof coach == 'string' || coach.player == null || signupSet.has(coach.player)
     );
-    if(activeCoaches.length != (ctx.game.coaches?.length ?? 0)) {
+    const activeCoachIds = new Set(getCoachIds(activeCoaches));
+    const prunedCoachIds = getCoachIds(allCoaches).filter(id => !signupSet.has(id) && !activeCoachIds.has(id));
+
+    if(activeCoaches.length != allCoaches.length) {
         await gameRef(instance, game.id).update({ coaches: activeCoaches });
         ctx.game.coaches = activeCoaches;
         updateCachedContext(ctx);
@@ -662,6 +666,11 @@ export async function startGame(interaction: ChatInputCommandInteraction | TextC
                 await mafiaMember.roles.remove(setup.tertiary.spec);
             }
         })());
+    }
+
+    // Restore spectator roles for coaches whose player left signups (e.g. stripped during Upick pregame).
+    for(const coachId of prunedCoachIds) {
+        promises.push(clearCoach(coachId, ctx));
     }
 
     const results = await Promise.allSettled(promises);
