@@ -8,7 +8,7 @@ import { removeReactions } from "../../discord/helpers";
 import { firebaseAdmin } from "../../utils/firebase";
 import { getGameByName, refreshSignup, removeSignup } from "../../utils/mafia/games";
 import { onjoin } from "../../utils/mafia/invite";
-import { isAliveAnywhere } from "../../utils/mafia/state";
+import { canSpectate } from "../../utils/mafia/state";
 import { getUser } from "../../utils/mafia/user";
 import { Subcommand } from "../../utils/subcommands";
 
@@ -67,7 +67,7 @@ export const SpectatorCommand = {
 
         const global = interaction.instance.global;
 
-        if(await isAliveAnywhere(spectator, interaction.instance)) throw new Error("Cannot give/remove spectator to someone alive in a game.");
+        if(!(await canSpectate(spectator, interaction.instance))) throw new Error("Cannot give/remove spectator to someone alive in or coaching a game.");
 
         const sendDM = interaction.type == 'text' ? interaction.program.getOptionValue('invite') != true : (interaction.options.getBoolean('invite') == null ? true : interaction.options.getBoolean('invite'));
 
