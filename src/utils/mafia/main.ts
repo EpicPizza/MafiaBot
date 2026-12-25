@@ -9,11 +9,11 @@ import { firebaseAdmin } from "../firebase";
 import { clearFiles } from "../google/doc";
 import { type Setup } from "../setup";
 import { GameSetup, Signups, gameRef, getGameByID, getGameByName, getGameSetup, refreshSignup, setChatPermissions } from "./games";
-import { onjoin, pruneRoleQueue, type RoleQueue } from "./invite";
+import { invitePlayerToServers, onjoin, pruneRoleQueue, type RoleQueue } from "./invite";
 import { User, getPlayerObjects, getUser, getUsersArray } from "./user";
 import { Instance } from "../instance";
 import { canSpectate, createGameState, getCoachIds, getCoachesForPlayer, isGameStarted, settingsRef, stateRef } from "./state";
-import { channelOf, clearRunningCache, getGameContext, getRunningGame, getRunningGames, labelReplies, updateCachedContext, clearCachedContext, type GameContext } from "./context";
+import { channelOf, clearRunningCache, getGameContext, getRunningGame, labelReplies, updateCachedContext, clearCachedContext, type GameContext } from "./context";
 import { refreshVoteBoard } from "./voteBoard";
 import { getActiveGameDocs } from "./gameCache";
 
@@ -232,34 +232,55 @@ export async function lockGame(ctx: GameContext) {
     refreshVoteBoard(instance, game.id);
 }
 
-export async function checkSignups(signups: string[], setup: Setup) { //probably could be optimized in a better way but who cares :)
-    const promises = [] as Promise<any>[];
+export async function checkSignups(signups: string[], instance: Instance) {
+    const setup = instance.setup;
 
-    for(let i = 0; i < signups.length; i++) { //chances someone is not the server is not zero (cough cough someone cough), check here to prevent game from starting if there is someone missing
-        const id = signups[i];
-        
-        promises.push((async () => {
-            const player = await setup.primary.guild.members.fetch(id).catch(() => undefined);
-            if(player == null) throw new Error("Member not found. <@" + id + ">");
-        })())
-    }
+    const results = await Promise.all(signups.map(async id => {
+        const [primary, secondary, tertiary, user] = await Promise.all([
+            setup.primary.guild.members.fetch(id).catch(() => undefined),
+            setup.secondary.guild.members.fetch(id).catch(() => undefined),
+            setup.tertiary.guild.members.fetch(id).catch(() => undefined),
+            getUser(id, instance),
+        ]);
 
-    const results = await Promise.allSettled(promises);
+        return {
+            label: user?.nickname ?? `<@${id}>`,
+            inPrimary: primary != undefined,
+            inSecondary: secondary != undefined,
+            inTertiary: tertiary != undefined,
+        };
+    }));
 
-    const fails = results.filter(result => result.status == "rejected");
+    const missingPrimary = results.filter(r => !r.inPrimary).map(r => r.label);
+    const missingSecondary = results.filter(r => !r.inSecondary).map(r => r.label);
+    const missingTertiary = results.filter(r => !r.inTertiary).map(r => r.label);
 
-    if(fails.length > 0) {
-        console.log(fails);
+    const lines = [] as string[];
+    if(missingPrimary.length > 0) lines.push("Not in Main Server: " + missingPrimary.join(", "));
+    if(missingSecondary.length > 0) lines.push("Not in Dead Chat: " + missingSecondary.join(", "));
+    if(missingTertiary.length > 0) lines.push("Not in Mafia Server: " + missingTertiary.join(", "));
 
-        throw new Error(fails.reduce<string>((accum, current) => accum + (current as unknown as PromiseRejectedResult).reason + "\n", ""));
+    if(lines.length > 0) {
+        throw new Error(
+            "Cannot start game, not all players have joined the required servers:\n"
+            + lines.join("\n")
+            + (missingSecondary.length > 0 || missingTertiary.length > 0 ? "\n\nUse `?mod check` to send invites to missing players." : "")
+        );
     }
 }
 
-// Deletes mafia server invites, except ones into another running game's mafia chat (those are someone's pending way in).
-export async function deleteInvites(instance: Instance, exceptGame?: string) {
+// Deletes stale mafia server invites, keeping invites into active games' mafia channels
+// (except clearGame when specified, e.g. at game start after all players have joined).
+export async function deleteInvites(instance: Instance, clearGame?: string) {
     const setup = instance.setup;
 
-    const keep = new Set((await getRunningGames(instance)).filter(game => game.game.id != exceptGame).map(game => game.gameSetup.mafia.id));
+    const activeDocs = await getActiveGameDocs(instance.id);
+    const keep = new Set(
+        activeDocs
+            .filter(doc => doc.id != clearGame)
+            .map(doc => (doc.data() as Signups).channels?.mafia)
+            .filter((id): id is string => id != null)
+    );
 
     const invites = Array.from((await setup.tertiary.guild.invites.fetch()).values());
 
@@ -411,12 +432,11 @@ export async function setupPlayer(id: string, ctx: GameContext): Promise<TextCha
             game: ctx.game.id,
         }, instance);
 
-        const dm = await client.users.cache.get(id)?.createDM();
+        const dm = await client.users.fetch(id).then(found => found.createDM()).catch(() => undefined);
+        const sent = dm != undefined && (!pings || await dm.send("Join the Dead Chat server to play in mafia! Here's a server invite: \nhttps://discord.com/invite/" + invite.code).then(() => true).catch(() => false));
 
-        if(!dm) {
-            await gameSetup.spec.send("Unable to send dms to " + userProfile.nickname + ".");
-        } else if(pings) {
-            await dm.send("Join the Dead Chat server to play in mafia! Here's a server invite: \nhttps://discord.com/invite/" + invite.code);
+        if(!sent) {
+            await gameSetup.spec.send("Unable to send dms to " + userProfile.nickname + ". Dead Chat invite:\nhttps://discord.com/invite/" + invite.code);
         }
     } else if(newPlayer) {
         await channel.permissionOverwrites.create(userProfile.id, editOverwrites());
@@ -424,6 +444,21 @@ export async function setupPlayer(id: string, ctx: GameContext): Promise<TextCha
         channel.send("Welcome <@" + userProfile.id + ">! Check out the pins in the main mafia channel if you're still unsure how to play. You can also ask questions here to the game mod.");
     } else {
         await channel.permissionOverwrites.create(userProfile.id, editOverwrites());
+    }
+
+    if(!mafiaPlayer) {
+        const inviteResult = await invitePlayerToServers({
+            id: userProfile.id,
+            game: ctx.game,
+            gameSetup,
+            instance,
+            servers: ['tertiary'],
+            knownMissing: { tertiary: true },
+        });
+
+        if(inviteResult.links.length > 0 && !inviteResult.sent) {
+            await gameSetup.spec.send("Unable to send dms to " + userProfile.nickname + ". Mafia Server invite:\n" + inviteResult.links[0].link);
+        }
     }
 
     return channel;
@@ -571,7 +606,7 @@ export async function startGame(interaction: ChatInputCommandInteraction | TextC
 
     const gameSetup = await getGameSetup(game, setup);
 
-    await checkSignups(game.signups, setup);
+    await checkSignups(game.signups, instance);
     await checkNotInStartedGame(game.signups, instance, game.id);
 
     await prepareGame(game, instance);
@@ -595,6 +630,11 @@ export async function startGame(interaction: ChatInputCommandInteraction | TextC
 
     //at this point, things have been checked and accounted for and we can do multiple things at once now!
 
+    await Promise.all([
+        pruneRoleQueue(instance),
+        deleteInvites(instance, game.id),
+    ]);
+
     const promises = [] as Promise<unknown>[];
 
     promises.push((async () => {
@@ -611,8 +651,6 @@ export async function startGame(interaction: ChatInputCommandInteraction | TextC
         }  
     })());
 
-    promises.push(pruneRoleQueue(instance));
-    promises.push(deleteInvites(instance, game.id));
     promises.push(clearMafiaAccess(setup, gameSetup));
     promises.push(finishSignups(game, instance));
     promises.push(setupPermissions(setup, ctx.gameSetup, true));

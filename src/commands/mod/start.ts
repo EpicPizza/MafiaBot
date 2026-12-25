@@ -81,7 +81,7 @@ export const StartCommand = {
             ]);
 
         if(interaction.type == "text") {
-            throw new Error("Please use text command.");
+            throw new Error("Please use slash command!");
         } else {
             await interaction.reply({ ephemeral: true, embeds: [embed], components: [row] });
         }

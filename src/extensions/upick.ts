@@ -201,7 +201,7 @@ module.exports = {
             const ref = settingsRef(instance);
             if(((await ref.get()).data()?.game) as undefined | string != undefined) throw new Error("Already started pregame!");
 
-            await deleteInvites(instance, game.id);
+            await deleteInvites(instance);
 
             const playersRole = await fetchPlayersRole(instance);
 
@@ -478,12 +478,11 @@ async function pregameSetupPlayer(player: Awaited<ReturnType<typeof getPlayerObj
             game: game.id,
         }, instance);
 
-        const dm = await client.users.cache.get(player.userProfile.id)?.createDM();
+        const dm = await client.users.fetch(player.userProfile.id).then(found => found.createDM()).catch(() => undefined);
+        const sent = dm != undefined && await dm.send("Join the Dead Chat server to play in mafia! Here's a server invite: \nhttps://discord.com/invite/" + invite.code).then(() => true).catch(() => false);
 
-        if(!dm) {
-            await gameSetup.spec.send("Unable to send dms to " + player.userProfile.nickname + ".");
-        } else {
-            dm.send("Join the Dead Chat server to play in mafia! Here's a server invite: \nhttps://discord.com/invite/" + invite.code);
+        if(!sent) {
+            await gameSetup.spec.send("Unable to send dms to " + player.userProfile.nickname + ". Dead Chat invite:\nhttps://discord.com/invite/" + invite.code);
         }
     } else if(newPlayer) {
         await player.deadPlayer.roles.add(playersRole);

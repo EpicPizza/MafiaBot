@@ -10,6 +10,7 @@ import { getPlayerObjects, getUser } from "./user";
 import { Instance } from "../instance";
 import { isGameStarted, type Coach } from "./state";
 import { getActiveGameDocs, getGameDoc, getGameDocs } from "./gameCache";
+import { clearEmptySignupEntries, invitePlayerToServers, serverLabel } from "./invite";
 
 export interface Signups {
     name: string,
@@ -114,34 +115,61 @@ export async function addSignup(options: { id: string, game: string }, instance:
     }
 
     if (confirmed === false) {
-        const dm = await (await client.users.fetch(options.id)).createDM();
+        const dm = await client.users.fetch(options.id).then(found => found.createDM()).catch(() => undefined);
 
-        if (!dm) return await gameSetup.spec.send("Unable to send dms to <@" + options.id + ">.");
+        if (!dm) {
+            await gameSetup.spec.send("Unable to send dms to <@" + options.id + ">.");
+        } else {
+            const db = firebaseAdmin.getFirestore();
 
-        const db = firebaseAdmin.getFirestore();
+            const domain = (process.env.DEV == 'TRUE' ? process.env.DEVDOMAIN : process.env.DOMAIN);
+            let message = "";
 
-        const domain = (process.env.DEV == 'TRUE' ? process.env.DEVDOMAIN : process.env.DOMAIN);
-        let message = "";
+            const query = db.collection('documents').where('integration', '==', 'Welcome');
+            const docs = (await query.get()).docs;
+            if (docs.length < 1) message = domain + "/docs/welcome-message/";
+            if (docs.length > 0) message = (docs[0].data().content as string).replaceAll("](/", "](" + domain + "/");
 
-        const query = db.collection('documents').where('integration', '==', 'Welcome');
-        const docs = (await query.get()).docs;
-        if (docs.length < 1) message = domain + "/docs/welcome-message/";
-        if (docs.length > 0) message = (docs[0].data().content as string).replaceAll("](/", "](" + domain + "/");
+            const embed = new EmbedBuilder()
+                .setTitle('Welcome!')
+                .setDescription(message)
+                .setColor(Colors.Yellow)
 
-        const embed = new EmbedBuilder()
-            .setTitle('Welcome!')
-            .setDescription(message)
-            .setColor(Colors.Yellow)
+            const row = new ActionRowBuilder<ButtonBuilder>()
+                .addComponents(
+                    new ButtonBuilder()
+                        .setCustomId(JSON.stringify({ name: "confirm-signup", game: game.name, instance: instance.id }))
+                        .setStyle(ButtonStyle.Primary)
+                        .setLabel('Confirm')
+                )
 
-        const row = new ActionRowBuilder<ButtonBuilder>()
-            .addComponents(
-                new ButtonBuilder()
-                    .setCustomId(JSON.stringify({ name: "confirm-signup", game: game.name, instance: instance.id }))
-                    .setStyle(ButtonStyle.Primary)
-                    .setLabel('Confirm')
-            )
+            const sent = await dm.send({ components: [row], embeds: [embed] }).then(() => true).catch(() => false);
+            if (!sent) {
+                await gameSetup.spec.send("Unable to send dms to <@" + options.id + ">.");
+            }
+        }
+    }
 
-        await dm.send({ components: [row], embeds: [embed] });
+    if (result?.added && (!playerObjects.deadPlayer || !playerObjects.mafiaPlayer)) {
+        const inviteResult = await invitePlayerToServers({
+            id: options.id,
+            game,
+            gameSetup,
+            instance,
+            servers: ['secondary', 'tertiary'],
+            // Upick's onSignup hook already queued & DMed a Dead Chat invite if pregame is running.
+            skipIfQueued: ['secondary'],
+            knownMissing: {
+                secondary: !playerObjects.deadPlayer,
+                tertiary: !playerObjects.mafiaPlayer,
+            },
+        });
+
+        if (inviteResult.links.length > 0 && !inviteResult.sent) {
+            const label = playerObjects.userProfile?.nickname ?? `<@${options.id}>`;
+            const list = inviteResult.links.map(entry => `${serverLabel(entry.server)}: ${entry.link}`).join("\n");
+            await gameSetup.spec.send(`Unable to DM ${label} server invites for ${game.name}:\n${list}`);
+        }
     }
 
     return true;
@@ -175,6 +203,7 @@ export async function removeSignup(options: { id: string, game: string }, instan
     if (removed) {
         const game = await getGameByID(id, instance);
 
+        await clearEmptySignupEntries(options.id, id, instance);
         await runSignupHooks('onLeave', game, options.id, instance);
     }
 

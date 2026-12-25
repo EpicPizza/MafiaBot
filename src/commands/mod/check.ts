@@ -1,15 +1,14 @@
 import { Command } from "commander";
-import { ActionRowBuilder, ButtonBuilder, ButtonInteraction, ButtonStyle, ChatInputCommandInteraction, Colors, EmbedBuilder, SlashCommandSubcommandBuilder } from "discord.js";
+import { ActionRowBuilder, APIActionRowComponent, APIButtonComponent, ButtonBuilder, ButtonInteraction, ButtonStyle, ChatInputCommandInteraction, Colors, ComponentType, EmbedBuilder, SlashCommandSubcommandBuilder } from "discord.js";
 import { z } from "zod";
 import { Event, type TextCommand } from '../../discord';
 import client from "../../discord/client";
 import { removeReactions } from "../../discord/helpers";
-import { firebaseAdmin } from "../../utils/firebase";
 import { Instance } from "../../utils/instance";
 import { channelOf, findRunningGame, labelReplies } from "../../utils/mafia/context";
 import { getActiveGameDocs } from "../../utils/mafia/gameCache";
 import { getGameByID, getGameByName, getGameSetup, type Signups } from "../../utils/mafia/games";
-import { onjoin } from "../../utils/mafia/invite";
+import { invitePlayerToServers, serverLabel, type GameServer } from "../../utils/mafia/invite";
 import { stateRef } from "../../utils/mafia/state";
 import { getUser } from "../../utils/mafia/user";
 import { Subcommand, Subinteraction } from "../../utils/subcommands";
@@ -17,6 +16,8 @@ import { fromZod } from '../../utils/text';
 
 // Guard against concurrent double-clicks before Discord disables the button.
 const clickedMessages = new Set<string>();
+
+type CheckInviteTarget = 'all' | GameServer;
 
 async function resolveCheckGame(name: string | null | undefined, instance: Instance, event: any): Promise<Signups> {
     if(name) {
@@ -63,15 +64,37 @@ async function resolveCheckGame(name: string | null | undefined, instance: Insta
     throw new Error("More than one active game exists (" + activeGames.map(game => game.name).join(", ") + "). Specify a game or run this in the game's channels.");
 }
 
-async function getPlayerIds(instance: Instance, game: Signups): Promise<string[]> {
+async function getGamePlayers(instance: Instance, game: Signups): Promise<{ started: boolean, playerIds: string[] }> {
     const stateDoc = await stateRef(instance, game.id).get();
     const state = stateDoc.data();
 
     if(state?.started === true && Array.isArray(state.players)) {
-        return (state.players as { id: string }[]).map(player => player.id);
+        return {
+            started: true,
+            playerIds: (state.players as { id: string }[]).map(player => player.id),
+        };
     }
 
-    return game.signups;
+    return {
+        started: false,
+        playerIds: game.signups,
+    };
+}
+
+function formatServerList(entries: { name: string, inServer: boolean }[], cross: string): string {
+    const lines = entries.map(entry => `${entry.inServer ? "✅" : cross} ${entry.name}`);
+    let result = "";
+
+    for(let i = 0; i < lines.length; i++) {
+        const next = result.length == 0 ? lines[i] : `${result}\n${lines[i]}`;
+        if(next.length > 1000) {
+            const remaining = lines.length - i;
+            return `${result}\n...and ${remaining} more`;
+        }
+        result = next;
+    }
+
+    return result || "None";
 }
 
 export const CheckCommand = {
@@ -80,7 +103,7 @@ export const CheckCommand = {
 
     slash: new SlashCommandSubcommandBuilder()
         .setName('check')
-        .setDescription('Checks if everyone in the game is in the mafia server.')
+        .setDescription('Checks if everyone in the game is in the dead chat and mafia servers.')
         .addStringOption(option =>
             option
                 .setName('game')
@@ -91,7 +114,7 @@ export const CheckCommand = {
     text: () => {
         return new Command()
             .name('check')
-            .description('Checks if everyone in the game is in the mafia server, with a button to send invites.')
+            .description('Checks if everyone in the game is in the dead chat and mafia servers, with buttons to send invites.')
             .argument('[game]', 'name of game (defaults to running or active game)', fromZod(z.string().min(1).max(100)));
     },
 
@@ -108,46 +131,94 @@ export const CheckCommand = {
         const game = await resolveCheckGame(name, interaction.instance, interaction);
         const setup = interaction.instance.setup;
 
-        const playerIds = await getPlayerIds(interaction.instance, game);
+        const { playerIds } = await getGamePlayers(interaction.instance, game);
 
         const statuses = await Promise.all(playerIds.map(async id => {
-            const [user, member] = await Promise.all([
+            const [user, deadMember, mafiaMember] = await Promise.all([
                 getUser(id, interaction.instance),
+                setup.secondary.guild.members.fetch(id).catch(() => undefined),
                 setup.tertiary.guild.members.fetch(id).catch(() => undefined),
             ]);
 
             return {
                 id,
                 name: user?.nickname ?? `<@${id}>`,
-                inServer: member != undefined,
+                inDead: deadMember != undefined,
+                inMafia: mafiaMember != undefined,
             };
         }));
 
-        const missing = statuses.filter(status => !status.inServer);
+        const missingDead = statuses.filter(status => !status.inDead);
+        const missingMafia = statuses.filter(status => !status.inMafia);
+        const allIn = missingDead.length == 0 && missingMafia.length == 0;
         const cross = process.env.FALSE ?? "❌";
 
         const embed = new EmbedBuilder()
-            .setTitle(`Mafia Server Check — ${game.name}`)
-            .setColor(missing.length == 0 ? Colors.Green : Colors.Yellow)
-            .setDescription(
-                statuses.length == 0
-                    ? "No players."
-                    : statuses.map(status => `${status.inServer ? "✅" : cross} ${status.name}`).join("\n")
-            )
-            .setFooter({
-                text: missing.length == 0
-                    ? `All ${statuses.length} player${statuses.length == 1 ? "" : "s"} in the mafia server.`
-                    : `${missing.length} of ${statuses.length} player${statuses.length == 1 ? "" : "s"} not in the mafia server.`,
-            });
+            .setTitle(`Server Check » ${game.name}`)
+            .setColor(allIn ? Colors.Green : Colors.Yellow);
 
-        const components = missing.length > 0 ? [
-            new ActionRowBuilder<ButtonBuilder>().addComponents(
+        if(statuses.length == 0) {
+            embed.setDescription("No players.");
+        } else {
+            embed.addFields(
+                {
+                    name: `Dead Chat (${statuses.length - missingDead.length}/${statuses.length})`,
+                    value: formatServerList(statuses.map(status => ({ name: status.name, inServer: status.inDead })), cross),
+                    inline: true,
+                },
+                {
+                    name: `Mafia Server (${statuses.length - missingMafia.length}/${statuses.length})`,
+                    value: formatServerList(statuses.map(status => ({ name: status.name, inServer: status.inMafia })), cross),
+                    inline: true,
+                },
+            );
+        }
+
+        const footerParts = [] as string[];
+        if(missingDead.length > 0) footerParts.push(`${missingDead.length} of ${statuses.length} missing Dead Chat`);
+        if(missingMafia.length > 0) footerParts.push(`${missingMafia.length} of ${statuses.length} missing Mafia Server`);
+
+        embed.setFooter({
+            text: allIn
+                ? `All ${statuses.length} player${statuses.length == 1 ? "" : "s"} in Dead Chat and the Mafia server.`
+                : footerParts.join(" • "),
+        });
+
+        const buttons = [] as ButtonBuilder[];
+        if(missingDead.length > 0 && missingMafia.length > 0) {
+            buttons.push(
                 new ButtonBuilder()
-                    .setCustomId(JSON.stringify({ name: "check-invite", game: game.id }))
+                    .setCustomId(JSON.stringify({ name: "check-invite", game: game.id, server: "all" }))
                     .setStyle(ButtonStyle.Primary)
-                    .setLabel("Send Invites")
-            )
-        ] : [];
+                    .setLabel("Send All Invites"),
+                new ButtonBuilder()
+                    .setCustomId(JSON.stringify({ name: "check-invite", game: game.id, server: "secondary" }))
+                    .setStyle(ButtonStyle.Secondary)
+                    .setLabel("Send Dead Chat Invites"),
+                new ButtonBuilder()
+                    .setCustomId(JSON.stringify({ name: "check-invite", game: game.id, server: "tertiary" }))
+                    .setStyle(ButtonStyle.Secondary)
+                    .setLabel("Send Mafia Invites"),
+            );
+        } else if(missingDead.length > 0) {
+            buttons.push(
+                new ButtonBuilder()
+                    .setCustomId(JSON.stringify({ name: "check-invite", game: game.id, server: "secondary" }))
+                    .setStyle(ButtonStyle.Primary)
+                    .setLabel("Send Dead Chat Invites"),
+            );
+        } else if(missingMafia.length > 0) {
+            buttons.push(
+                new ButtonBuilder()
+                    .setCustomId(JSON.stringify({ name: "check-invite", game: game.id, server: "tertiary" }))
+                    .setStyle(ButtonStyle.Primary)
+                    .setLabel("Send Mafia Invites"),
+            );
+        }
+
+        const components = buttons.length > 0
+            ? [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)]
+            : [];
 
         if(interaction.type != 'text') {
             await interaction.editReply({ embeds: [embed], components });
@@ -158,6 +229,10 @@ export const CheckCommand = {
     }
 } satisfies Subcommand;
 
+function cloneRows(interaction: Event<ButtonInteraction>) {
+    return ((interaction.message.toJSON() as any).components ?? []) as APIActionRowComponent<APIButtonComponent>[];
+}
+
 export const CheckInviteButton = {
     type: 'button',
     name: 'button-check-invite',
@@ -166,6 +241,7 @@ export const CheckInviteButton = {
     command: z.object({
         name: z.literal('check-invite'),
         game: z.string().min(1).max(100),
+        server: z.enum(['all', 'secondary', 'tertiary']).optional(),
     }),
 
     execute: async (interaction: Event<ButtonInteraction>) => {
@@ -178,86 +254,107 @@ export const CheckInviteButton = {
         clickedMessages.add(interaction.message.id);
 
         try {
-            const gameId = JSON.parse(interaction.customId).game as string;
+            const payload = JSON.parse(interaction.customId) as { game: string, server?: CheckInviteTarget };
+            const gameId = payload.game;
+            const target: CheckInviteTarget = payload.server ?? 'tertiary';
+            const servers: GameServer[] = target == 'all' ? ['secondary', 'tertiary'] : [target];
 
-            const sendingRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
-                new ButtonBuilder()
-                    .setCustomId(interaction.customId)
-                    .setStyle(ButtonStyle.Primary)
-                    .setLabel("Sending Invites...")
-                    .setDisabled(true)
-            );
+            const originalRows = cloneRows(interaction);
+            const sendingRows = cloneRows(interaction);
 
-            await interaction.update({ components: [sendingRow] });
+            for(const row of sendingRows) {
+                for(const component of row.components) {
+                    if(component.type != ComponentType.Button || component.style == ButtonStyle.Link) continue;
+                    component.disabled = true;
+                    if('custom_id' in component && component.custom_id == interaction.customId) {
+                        component.label = "Sending Invites...";
+                    }
+                }
+            }
+
+            await interaction.update({ components: sendingRows });
 
             const setup = interaction.instance.setup;
             const game = await getGameByID(gameId, interaction.instance);
             const gameSetup = await getGameSetup(game, setup);
-            const playerIds = await getPlayerIds(interaction.instance, game);
-
-            const queued = firebaseAdmin.getFirestore()
-                .collection('instances').doc(interaction.instance.id)
-                .collection('roles');
+            const { started, playerIds } = await getGamePlayers(interaction.instance, game);
 
             const sentTo = [] as string[];
-            const alreadyIn = [] as string[];
             const failedDMs = [] as string[];
 
             for(const id of playerIds) {
-                const member = await setup.tertiary.guild.members.fetch(id).catch(() => undefined);
-                if(member != undefined) {
-                    alreadyIn.push(id);
-                    continue;
-                }
-
                 const user = await getUser(id, interaction.instance);
                 const label = user?.nickname ?? `<@${id}>`;
 
-                const existing = await queued
-                    .where('id', '==', id)
-                    .where('server', '==', 'tertiary')
-                    .where('game', '==', game.id)
-                    .limit(1)
-                    .get();
+                const result = await invitePlayerToServers({
+                    id,
+                    game,
+                    gameSetup,
+                    instance: interaction.instance,
+                    servers,
+                    secondaryDmChannelId: started && user?.channel ? user.channel : null,
+                });
 
-                if(existing.empty) {
-                    await onjoin({
-                        id,
-                        server: "tertiary",
-                        roles: {},
-                        game: game.id,
-                    }, interaction.instance);
-                }
+                if(result.links.length == 0) continue;
 
-                const invite = await setup.tertiary.guild.invites.create(gameSetup.mafia, { unique: true });
-                const link = "https://discord.com/invite/" + invite.code;
-
-                const dm = await client.users.fetch(id).then(found => found.createDM()).catch(() => undefined);
-                const sent = dm && await dm.send("Join the mafia server to play! Here's a server invite: \n" + link).then(() => true).catch(() => false);
-
-                if(sent) {
-                    sentTo.push(label);
+                if(result.sent) {
+                    const suffix = target == 'all'
+                        ? ` (${result.invited.map(serverLabel).join(", ")})`
+                        : "";
+                    sentTo.push(`${label}${suffix}`);
                 } else {
-                    failedDMs.push(`${label}: ${link}`);
+                    const formatted = result.links.map(entry =>
+                        target == 'all'
+                            ? `${serverLabel(entry.server)}: ${entry.link}`
+                            : entry.link
+                    ).join(" | ");
+                    failedDMs.push(`${label}: ${formatted}`);
                 }
             }
 
-            const doneRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
-                new ButtonBuilder()
-                    .setCustomId(interaction.customId)
-                    .setStyle(ButtonStyle.Secondary)
-                    .setLabel("Invites Sent")
-                    .setDisabled(true)
-            );
+            const doneRows = originalRows.map(row => ({
+                ...row,
+                components: row.components.map(component => {
+                    if(component.type != ComponentType.Button || component.style == ButtonStyle.Link) return component;
+                    const button = { ...component };
 
-            await interaction.editReply({ components: [doneRow] });
+                    if(!('custom_id' in button)) return button;
+
+                    const parsed = JSON.parse(button.custom_id) as { server?: CheckInviteTarget };
+                    const buttonTarget: CheckInviteTarget = parsed.server ?? 'tertiary';
+
+                    if(target == 'all' || button.custom_id == interaction.customId || buttonTarget == 'all') {
+                        button.disabled = true;
+                        button.style = ButtonStyle.Secondary;
+                        if(button.custom_id == interaction.customId) {
+                            button.label = target == 'secondary'
+                                ? "Dead Chat Invites Sent"
+                                : target == 'tertiary'
+                                    ? "Mafia Invites Sent"
+                                    : "Invites Sent";
+                        }
+                    }
+
+                    return button;
+                }),
+            }));
+
+            await interaction.editReply({ components: doneRows });
+
+            const targetName = target == 'all'
+                ? "server"
+                : target == 'secondary'
+                    ? "Dead Chat"
+                    : "Mafia server";
 
             let summary = sentTo.length == 0 && failedDMs.length == 0
-                ? "Everyone is already in the mafia server."
-                : `Sent mafia server invites to ${sentTo.length} player${sentTo.length == 1 ? "" : "s"}${sentTo.length > 0 ? `: ${sentTo.join(", ")}` : ""}.`;
+                ? target == 'all'
+                    ? "Everyone is already in Dead Chat and the Mafia server."
+                    : `Everyone is already in ${target == 'secondary' ? "Dead Chat" : "the Mafia server"}.`
+                : `Sent ${targetName} invites to ${sentTo.length} player${sentTo.length == 1 ? "" : "s"}${sentTo.length > 0 ? `: ${sentTo.join(", ")}` : ""}.`;
 
             if(failedDMs.length > 0) {
-                summary += "\n\nCouldn't DM these players — send them these links manually:\n" + failedDMs.join("\n");
+                summary += "\n\nCouldn't DM these players, send them these links manually:\n" + failedDMs.join("\n");
             }
 
             await interaction.followUp({ content: summary, ephemeral: true });
