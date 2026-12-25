@@ -28,7 +28,7 @@ export async function websiteListener() {
 
         await snapshot.docs[0].ref.update({ received: true });
 
-        const result = await runCommand(call.command, call.instance);
+        const result = await runCommand(call.command, call.instance, undefined, { websiteStart: true });
 
         console.log("result")
 

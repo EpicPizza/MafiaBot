@@ -8,7 +8,7 @@ import { getGameByID, getGameByName, getGameSetup } from "../../utils/mafia/game
 import { startGame } from "../../utils/mafia/main";
 import { getUsers, getUsersArray } from "../../utils/mafia/user";
 import { getSetup, Setup } from "../../utils/setup";
-import { Subinteraction } from "../../utils/subcommands";
+import { Subcommand, Subinteraction } from "../../utils/subcommands";
 import { Global } from "../../utils/global";
 import { Instance } from "../../utils/instance";
 import { stateRef } from "../../utils/mafia/state";
@@ -90,18 +90,9 @@ export const StartCommand = {
 
 export const WebsiteStartCommand = {
     name: "websitestart",
+    hidden: true,
     subcommand: true,
 
-    slash: new SlashCommandSubcommandBuilder()
-        .setName("websitestart")
-        .setDescription("Starts the mafia game.")
-        .addStringOption(option =>
-            option  
-                .setName('game')
-                .setDescription('Name of the game.')
-                .setRequired(true)
-                .setAutocomplete(true)
-        ),
     text: () => {
         return new Command()
             .name('websitestart')
@@ -112,7 +103,11 @@ export const WebsiteStartCommand = {
     execute: async (interaction: Event<TextCommand | ChatInputCommandInteraction>) => {
         interaction.inInstance();
 
-        const name = interaction.type == 'text' ? interaction.program.processedArgs[0] as string : interaction.options.getString('game');
+        if(interaction.type != 'text' || !('websiteStart' in interaction.message) || !(interaction.message as any).websiteStart) {
+            throw new Error("This command can only be run from the website start page. Use `/mod start` instead.");
+        }
+
+        const name = interaction.program.processedArgs[0] as string;
 
         if(name == null) throw new Error("Game needs to be specified.");
 
@@ -122,11 +117,14 @@ export const WebsiteStartCommand = {
 
         if(await isGameStarted(interaction.instance, game.id)) throw new Error(game.name + " has already started.");
 
+        const unconfirmed = game.signups.filter(signup => !game.confirmations.includes(signup));
+        if(unconfirmed.length > 0) throw new Error("Confirmations are incomplete.");
+
         await startGame(interaction, game.name as string, interaction.instance);
 
         await setAlignments(interaction.instance, game.name);
     }
-}
+} satisfies Subcommand;
 
 export const StartButton = {
     type: 'button',

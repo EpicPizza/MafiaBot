@@ -146,6 +146,8 @@ export function initHelp(data: Data[]) {
             }
 
             commandInstance.commands.forEach(subcommand => {
+                if((subcommand as any)._hidden) return;
+
                 const subcommandHelp = subcommand.helpInformation();
 
                 const subcommandArgumentsIndex = subcommandHelp.indexOf('Arguments:');

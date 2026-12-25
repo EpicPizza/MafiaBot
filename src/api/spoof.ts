@@ -44,7 +44,7 @@ export type Transform = ReturnType<typeof transform>;
 
 export type CommandResult = Transform | { reaction: EmojiIdentifierResolvable } | { content: string } | { error: string };
 
-export async function runCommand(content: string, instance: string, setup: Setup | undefined = undefined) {
+export async function runCommand(content: string, instance: string, setup: Setup | undefined = undefined, options?: { websiteStart?: boolean }) {
     if(setup == undefined) setup = await getSetup(instance);
 
     const user = client.user;
@@ -67,7 +67,7 @@ export async function runCommand(content: string, instance: string, setup: Setup
 
                 resolve(data);
             }
-        })
+        }, options)
 
         try {
             await messageCreateHandler(message, true);
@@ -86,7 +86,7 @@ export async function createMessage(setup: Setup, user: User, content: string, h
     onEdit?: (options: string | MessagePayload | MessageEditOptions) => Promise<unknown> | unknown 
     onReply?: (options: string | MessagePayload | MessageReplyOptions) => Promise<unknown> | unknown,
     onReact?: (emoji: EmojiIdentifierResolvable) => Promise<unknown> | unknown,
-}) {
+}, options?: { websiteStart?: boolean }) {
     const spoofedMessage = {
         _cacheType: true,
         _patch: () => { return {}; },
@@ -187,6 +187,7 @@ export async function createMessage(setup: Setup, user: User, content: string, h
         inGuild: (() => undefined) as any,
         client: client as unknown as Client<true>,
         spoofed: true,
+        websiteStart: options?.websiteStart === true,
     } as unknown as Message<true>;
 
     console.log("hi!");

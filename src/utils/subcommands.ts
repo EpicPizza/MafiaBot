@@ -10,8 +10,9 @@ import { checkMod } from "./mod";
 export interface Subcommand { 
     name: string, 
     execute: Function, 
-    slash: SlashCommandSubcommandBuilder | SlashCommandSubcommandGroupBuilder, 
+    slash?: SlashCommandSubcommandBuilder | SlashCommandSubcommandGroupBuilder, 
     text: () => Command,
+    hidden?: boolean,
     subcommand: true,
 }
 
@@ -44,13 +45,16 @@ export function subcommandBuilder(subcommandsPath: string, name: string, descrip
             .setName(name)
             .setDescription(description)
         
-        commands.map(command => command.slash).forEach(subcommand => {
-            if('addSubcommand' in subcommand) {
-                command.addSubcommandGroup(subcommand);
-            } else {
-                command.addSubcommand(subcommand);
-            }
-        })
+        commands
+            .map(command => command.slash)
+            .filter((subcommand): subcommand is SlashCommandSubcommandBuilder | SlashCommandSubcommandGroupBuilder => subcommand != undefined)
+            .forEach(subcommand => {
+                if('addSubcommand' in subcommand) {
+                    command.addSubcommandGroup(subcommand);
+                } else {
+                    command.addSubcommand(subcommand);
+                }
+            })
 
         return { 
             type: 'slash' as 'slash',
@@ -77,7 +81,7 @@ export function subcommandBuilder(subcommandsPath: string, name: string, descrip
 
                     subcommand.exitOverride();
 
-                    group.addCommand(subcommand);
+                    group.addCommand(subcommand, command.hidden ? { hidden: true } : undefined);
                 });
 
                 return group;
