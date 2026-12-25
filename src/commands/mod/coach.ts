@@ -210,14 +210,14 @@ export const CoachCommand = {
                 ]);
 
                 const coachName = coachUser?.nickname ?? `<@${coachId}>`;
-                if(playerId == null) return `• ${coachName}`;
+                if(playerId == null) return coachName;
 
                 const playerName = playerUser?.nickname ?? `<@${playerId}>`;
-                return `• ${coachName} → ${playerName}`;
+                return `${coachName} → ${playerName}`;
             }));
 
             const embed = new EmbedBuilder()
-                .setTitle(`Coaches — ${game.name}`)
+                .setTitle(`Coaches » ${game.name}`)
                 .setColor(Colors.Blue)
                 .setDescription(lines.length == 0 ? "No coaches set." : lines.join("\n"))
                 .setFooter({ text: started ? "Game in progress" : "Will be added when the game starts" });
