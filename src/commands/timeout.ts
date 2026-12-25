@@ -149,7 +149,12 @@ module.exports = {
 
             let mafia = await interaction.instance.setup.tertiary.guild.members.fetch(user.id).catch(() => undefined);
             const hadMafiaAccess = gameSetup.mafia.permissionOverwrites.cache.has(user.id);
-            if(mafia != null && hadMafiaAccess) await revokeMafiaAccess(mafia.id, interaction.instance.setup, gameSetup.mafia);
+            if(mafia != null) {
+                if(hadMafiaAccess) await revokeMafiaAccess(mafia.id, interaction.instance.setup, gameSetup.mafia);
+                if(mafia.roles.cache.has(interaction.instance.setup.tertiary.access.id)) {
+                    await mafia.roles.remove(interaction.instance.setup.tertiary.access);
+                }
+            }
 
             // set grace to 15 mins
             let newGraceTime = new Date().valueOf() + 15 /* mins */ * 1000 /* ms per sec */ * 60 /* sec per min */;
@@ -184,7 +189,10 @@ module.exports = {
             if(main != null) await main.roles.add(ctx.gameSetup.alive);
 
             mafia = await interaction.instance.setup.tertiary.guild.members.fetch(user.id).catch(() => undefined);
-            if(mafia != null && hadMafiaAccess) await grantMafiaAccess(mafia.id, interaction.instance.setup, gameSetup.mafia);
+            if(mafia != null) {
+                if(hadMafiaAccess) await grantMafiaAccess(mafia.id, interaction.instance.setup, gameSetup.mafia);
+                await mafia.roles.add(interaction.instance.setup.tertiary.access);
+            }
 
             await ref.update({
                 players: FieldValue.arrayUnion({

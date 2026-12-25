@@ -13,7 +13,7 @@ import { getSetup, Setup, } from "../../utils/setup";
 import { Subcommand } from "../../utils/subcommands";
 import { Instance } from "../../utils/instance";
 import { revokeMafiaAccess } from "../../utils/mafia/main";
-import { stateRef } from "../../utils/mafia/state";
+import { isAliveAnywhere, stateRef } from "../../utils/mafia/state";
 import { getCommandGame, type GameContext } from "../../utils/mafia/context";
 
 export const KillCommand = {
@@ -88,7 +88,12 @@ export async function killPlayer(name: string, ctx: GameContext) {
     if(main != null) await main.roles.remove(ctx.gameSetup.alive);
     
     const mafia = await instance.setup.tertiary.guild.members.fetch(user.id).catch(() => undefined);
-    if(mafia != null) await revokeMafiaAccess(mafia.id, instance.setup, gameSetup.mafia);
+    if(mafia != null) {
+        await revokeMafiaAccess(mafia.id, instance.setup, gameSetup.mafia);
+        if(!(await isAliveAnywhere(user.id, instance, game.id)) && mafia.roles.cache.has(instance.setup.tertiary.access.id)) {
+            await mafia.roles.remove(instance.setup.tertiary.access);
+        }
+    }
 
     const db = firebaseAdmin.getFirestore();
 

@@ -12,7 +12,7 @@ import { GameSetup, Signups, gameRef, getGameByID, getGameByName, getGameSetup, 
 import { invitePlayerToServers, onjoin, pruneRoleQueue, type RoleQueue } from "./invite";
 import { User, getPlayerObjects, getUser, getUsersArray } from "./user";
 import { Instance } from "../instance";
-import { canSpectate, createGameState, getCoachIds, getCoachesForPlayer, isGameStarted, settingsRef, stateRef } from "./state";
+import { canSpectate, createGameState, getCoachIds, getCoachesForPlayer, isAliveAnywhere, isCoachingAnywhere, isGameStarted, settingsRef, stateRef } from "./state";
 import { channelOf, clearRunningCache, getGameContext, getRunningGame, labelReplies, updateCachedContext, clearCachedContext, type GameContext } from "./context";
 import { refreshVoteBoard } from "./voteBoard";
 import { getActiveGameDocs } from "./gameCache";
@@ -343,7 +343,7 @@ export async function setupMafiaPlayer(mafiaPlayer: GuildMember | undefined, set
     if(mafiaPlayer?.joinedTimestamp) {
         await mafiaPlayer.roles.remove(setup.tertiary.mod);
         await mafiaPlayer.roles.remove(setup.tertiary.spec);
-        await mafiaPlayer.roles.remove(setup.tertiary.access);
+        await mafiaPlayer.roles.add(setup.tertiary.access);
     }
 }
 
@@ -885,14 +885,21 @@ export async function setMafiaSpectator(mafiaPlayer: GuildMember | undefined, id
     const { instance, gameSetup } = ctx;
     const setup = instance.setup;
 
-    const spectate = await canSpectate(id, instance, ctx.game.id);
+    const [alive, coaching] = await Promise.all([
+        isAliveAnywhere(id, instance, ctx.game.id),
+        isCoachingAnywhere(id, instance, ctx.game.id),
+    ]);
+    const spectate = !alive && !coaching;
     
     if(mafiaPlayer) {
         await revokeMafiaAccess(mafiaPlayer.id, setup, gameSetup.mafia);
 
+        if(!alive && mafiaPlayer.roles.cache.has(setup.tertiary.access.id)) {
+            await mafiaPlayer.roles.remove(setup.tertiary.access);
+        }
+
         if(spectate) {
             await mafiaPlayer.roles.add(setup.tertiary.spec);
-            await mafiaPlayer.roles.remove(setup.tertiary.access);
         }
     } else if(dm && spectate) {
         const invite = await setup.tertiary.guild.invites.create(gameSetup.mafia.id, { unique: true });

@@ -39,7 +39,12 @@ function getFirebaseAdmin(serviceAccount: string, name: string) {
 
     const getFirestore = (): Firestore => {
         if(firestore == undefined) {
-            firestore = getFirebaseFirestore(getFirebaseApp(), "main");
+            const databaseId = process.env.FIREBASE_DATABASE
+                ? (process.env.FIREBASE_DATABASE === "(default)" ? undefined : process.env.FIREBASE_DATABASE)
+                : (process.env.DEV == "TRUE" ? undefined : "main");
+            firestore = databaseId
+                ? getFirebaseFirestore(getFirebaseApp(), databaseId)
+                : getFirebaseFirestore(getFirebaseApp());
         }
 
         return firestore;

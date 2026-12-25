@@ -5,7 +5,7 @@ import { editOverwrites } from "../utils/mafia/main";
 import { RoleQueue } from '../utils/mafia/invite';
 import { getAuthority } from '../utils/instance';
 import { getRunningGames } from '../utils/mafia/context';
-import { canSpectate } from "../utils/mafia/state";
+import { isAliveAnywhere, isCoachingAnywhere } from "../utils/mafia/state";
 import { getGameByID } from "../utils/mafia/games";
 
 export async function guildMemberUpdateHandler(...[oldMember, newMember]: ClientEvents[Events.GuildMemberUpdate]) {
@@ -104,8 +104,11 @@ export async function guildMemberAddHanlder(...[member]: ClientEvents[Events.Gui
         const roles = queued.filter(isCurrent);
         const stale = queued.length - roles.length;
 
+        const hasSpectatorQueue = roles.some(queue => queue.roles.add?.includes("spectator"));
+        const aliveInGame = name == 'tertiary' || hasSpectatorQueue ? await isAliveAnywhere(member.id, instance) : false;
+
         // Never make someone a spectator while they're alive in a game or coaching an active game.
-        const blockSpectator = roles.some(queue => queue.roles.add?.includes("spectator")) && !(await canSpectate(member.id, instance));
+        const blockSpectator = hasSpectatorQueue && (aliveInGame || await isCoachingAnywhere(member.id, instance));
 
         for(let i = 0; i < roles.length; i++) {
             const queue: RoleQueue = roles[i];
@@ -120,9 +123,12 @@ export async function guildMemberAddHanlder(...[member]: ClientEvents[Events.Gui
             }
 
             const addNames = blockSpectator ? queue.roles.add?.filter(role => role != "spectator") : queue.roles.add;
+            const removeNames = name == 'tertiary' && aliveInGame
+                ? queue.roles.remove?.filter(role => role != "access" && role != setup.tertiary.access.name)
+                : queue.roles.remove;
 
             const addRoles = addNames?.map(role => guild.roles.cache.find(cachedRole => cachedRole.name == role)).filter(role => role != undefined) ?? [];
-            const removeRoles = queue.roles.remove?.map(role => guild.roles.cache.find(cachedRole => cachedRole.name == role)).filter(role => role != undefined) ?? [];
+            const removeRoles = removeNames?.map(role => guild.roles.cache.find(cachedRole => cachedRole.name == role)).filter(role => role != undefined) ?? [];
 
             await Promise.allSettled(addRoles.map(role => member.roles.add(role)));
             await Promise.allSettled(removeRoles.map(role => member.roles.remove(role)));
@@ -156,6 +162,10 @@ export async function guildMemberAddHanlder(...[member]: ClientEvents[Events.Gui
                     .setColor(Colors.Yellow)
                     .setDescription(message)
             ]});
+        }
+
+        if(name == 'tertiary' && aliveInGame && !member.roles.cache.has(setup.tertiary.access.id)) {
+            await member.roles.add(setup.tertiary.access);
         }
 
         if(stale > 0 || blockSpectator) {
