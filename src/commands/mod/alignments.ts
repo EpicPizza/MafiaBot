@@ -93,38 +93,39 @@ export const ConfirmAlignmentsButton = {
 
         const ctx = await getCommandGame(interaction);
 
-        const global = ctx.state;
-        const setup = interaction.instance.setup;
-        const which = ctx.game;
-        
-        if(typeof setup == 'string') throw new Error("Setup Incomplete");
-        if(which == null) throw new Error("Game not found.");
-
-        const gameSetup = ctx.gameSetup;
-
-        for(let i = 0; i < global.players.length; i++) {
-            if(global.players[i].alignment == 'mafia') {
-                await addMafiaPlayer(global.players[i], ctx);
-            }
-        }
-
-        const invite = await setup.tertiary.guild.invites.create(gameSetup.mafia, { unique: true });
-
-        await gameSetup.spec.send("Here is the invite link for mafia server: \nhttps://discord.com/invite/" + invite.code + "\nUse the **\/mod unlock** command to start the game when it's ready!");
-
-        const db = firebaseAdmin.getFirestore();
-
-        await stateRef(interaction.instance, ctx.game.id).update({
-            day: 1,
-        });
-
-        await db.collection('instances').doc(interaction.instance.id).collection('games').doc(which.id).collection('days').doc((1).toString()).set({
-            game: ctx.game.id,
-            players: global.players.map((player) => player.id),
-            start: new Date().valueOf(),
-        });
+        await confirmAlignments(ctx);
     }
 } satisfies Subinteraction;
+
+export async function confirmAlignments(ctx: GameContext) {
+    const { instance, game: which, state: global, gameSetup } = ctx;
+    const setup = instance.setup;
+
+    if(typeof setup == 'string') throw new Error("Setup Incomplete");
+    if(which == null) throw new Error("Game not found.");
+
+    for(let i = 0; i < global.players.length; i++) {
+        if(global.players[i].alignment == 'mafia') {
+            await addMafiaPlayer(global.players[i], ctx);
+        }
+    }
+
+    const invite = await setup.tertiary.guild.invites.create(gameSetup.mafia, { unique: true });
+
+    await gameSetup.spec.send("Here is the invite link for mafia server: \nhttps://discord.com/invite/" + invite.code + "\nUse the **\/mod unlock** command to start the game when it's ready!");
+
+    const db = firebaseAdmin.getFirestore();
+
+    await stateRef(instance, which.id).update({
+        day: 1,
+    });
+
+    await db.collection('instances').doc(instance.id).collection('games').doc(which.id).collection('days').doc((1).toString()).set({
+        game: which.id,
+        players: global.players.map((player) => player.id),
+        start: new Date().valueOf(),
+    });
+}
 
 export async function grantMafiaChatAccess(id: string, ctx: GameContext, options?: { keepSpectator?: boolean }): Promise<boolean> {
     const { instance, gameSetup } = ctx;

@@ -11,6 +11,7 @@ import { getGameByID, getGameSetup, Signups } from "../../utils/mafia/games";
 import { getUser, User } from "../../utils/mafia/user";
 import { getSetup, Setup, } from "../../utils/setup";
 import { Subcommand } from "../../utils/subcommands";
+import { confirmAlignments } from "../mod/alignments";
 import { setAlignments } from "../mod/start";
 import { Instance } from "../../utils/instance";
 import { stateRef } from "../../utils/mafia/state";
@@ -131,6 +132,40 @@ export const InitialCommand = {
 
         if(interaction.type != 'text') {
             await interaction.editReply({ content: "Message sent."});
+        } else {
+            await removeReactions(interaction.message);
+
+            await interaction.message.react("✅");
+        }
+    }
+} satisfies Subcommand;
+
+export const ConfirmCommand = {
+    name: "confirm",
+    subcommand: true,
+
+    slash: new SlashCommandSubcommandBuilder()
+        .setName("confirm")
+        .setDescription("Confirm current alignments, add mafia players, and start day 1."),
+    text: () => {
+        return new Command()
+            .name('confirm')
+            .description('Confirm current alignments, add mafia players (and their coaches) to mafia chat, send mafia invite, and initialize day 1.');
+    },
+
+    execute: async (interaction: Event<TextCommand | ChatInputCommandInteraction>) => {
+        interaction.inInstance();
+
+        if(interaction.type != 'text') {
+            await interaction.deferReply({ ephemeral: true });
+        } else {
+            await interaction.message.react("<a:loading:1256150236112621578>");
+        }
+
+        await confirmAlignments(await getCommandGame(interaction));
+
+        if(interaction.type != 'text') {
+            await interaction.editReply({ content: "Alignments confirmed." });
         } else {
             await removeReactions(interaction.message);
 
