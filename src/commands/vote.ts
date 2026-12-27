@@ -8,7 +8,8 @@ import { getEnabledExtensions } from "../utils/extensions";
 import { firebaseAdmin } from "../utils/firebase";
 import { capitalize, placeVote, removeVote, retrieveVotes, storeVotes, wipeVotes } from "../utils/mafia/fakevotes";
 import { getGameByID } from "../utils/mafia/games";
-import { getAllNicknames, getUserByName, getUsersArray } from "../utils/mafia/user";
+import { getAliasesForUsers, getAllNicknames, getUserByName, getUsersArray, type User } from "../utils/mafia/user";
+import { formatAmbiguousCandidates, matchDirectVoteTarget, matchVoteTarget, type VoteMatchResult } from "../utils/mafia/fuzzyVote";
 import { TransactionResult, defaultVote, handleHammer } from "../utils/mafia/vote";
 import { getSetup } from "../utils/setup";
 import { getCommandGame, type GameContext } from "../utils/mafia/context";
@@ -50,7 +51,8 @@ module.exports = {
                 return new Command()
                     .name('vote')
                     .description('Vote for a player.')
-                    .argument('[vote]', 'which player to vote for', fromZod(z.string().min(1).max(100)))  
+                    .argument('[vote]', 'which player to vote for', fromZod(z.string().min(1).max(100)))
+                    .option('--fuzzy', 'use fuzzy matching for player names');
             }
         },
         {
@@ -150,19 +152,47 @@ module.exports = {
 
         const author = (interaction.type == 'text') ? interaction.message.author : interaction.user;
         const voter = users.find(user => user.id == author.id);
-       
-        let voting = users.find(user => (typeof player == 'string' ? user.nickname.toLowerCase() == player.toLowerCase() || user.id == player || (player.startsWith("<@") && player.length > 4 && player.substring(2, player.length - 1) == user.id) : false));
-        if(voting == undefined) voting = await getUserByName(typeof player == 'string' ? player as string : "---", interaction.instance, true);
-        
-        const extensions = await getEnabledExtensions(ctx);
-        const extension = extensions.find(extension => extension.priority.includes("onVote"));
 
         const type = (!(interaction.type == 'text') ? interaction.commandName == "unvote" : (interaction.name == "unvote" || interaction.program.args.length == 0)) ? "unvote" : "vote";
-    
-        if(type == 'vote' && voting == undefined) throw new Error("Player not found!");
+
         if(voter == undefined) throw new Error("You're not in this game?");
 
-        if(voting && !global.players.find(player => player.id == voting.id)) throw new Error("Player not found!");
+        const useFuzzy = interaction.type == 'text' && interaction.program.getOptionValue('fuzzy') === true;
+
+        let voting: User | undefined = undefined;
+        let shouldReplyOnText = false;
+
+        if(type == 'vote') {
+            if(typeof player != 'string') throw new Error("Player not found!");
+
+            const aliveIds = new Set(global.players.map(p => p.id));
+            const aliveUsers = users.filter(user => aliveIds.has(user.id));
+            const deadUsers = users.filter(user => !aliveIds.has(user.id));
+
+            let match: VoteMatchResult | null = matchDirectVoteTarget(player, aliveUsers, deadUsers);
+            if(match == null) {
+                if(useFuzzy) {
+                    const aliases = await getAliasesForUsers(game.signups, interaction.instance);
+                    match = matchVoteTarget(player, aliveUsers, deadUsers, aliases);
+                } else {
+                    const exactAlias = await getUserByName(player, interaction.instance, true);
+                    match = exactAlias && aliveIds.has(exactAlias.id)
+                        ? { status: 'exact', user: exactAlias }
+                        : { status: 'none' };
+                }
+            }
+
+            if(match.status == 'none') throw new Error("Player not found!");
+            if(match.status == 'ambiguous') {
+                throw new Error(`Ambiguous player! Did you mean ${formatAmbiguousCandidates(match.candidates)}?`);
+            }
+
+            voting = match.user;
+            shouldReplyOnText = match.status == 'fuzzy';
+        }
+
+        const extensions = await getEnabledExtensions(ctx);
+        const extension = extensions.find(extension => extension.priority.includes("onVote"));
 
         const db = firebaseAdmin.getFirestore();
 
@@ -178,6 +208,14 @@ module.exports = {
 
         if(interaction.type == 'text') {
             await interaction.message.react(result.reply.emoji);
+
+            if(shouldReplyOnText) {
+                const replyContent = voting && result.reply.typed.endsWith("vote is unchanged!")
+                    ? `${result.reply.typed} (${voting.nickname})`
+                    : result.reply.typed;
+
+                await interaction.reply({ content: replyContent });
+            }
 
             if(result.setMessage) await result.setMessage(interaction.message.id);
         } else {

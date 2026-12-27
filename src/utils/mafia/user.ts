@@ -33,7 +33,7 @@ interface ReservedNickname {
     state: 3,
 } 
 
-interface ReservedAlias {
+export interface ReservedAlias {
     id: string,
     nickname: string,
     lName: string,
@@ -41,6 +41,26 @@ interface ReservedAlias {
     channel: null,
     for: string,
     state: 4, 
+}
+
+export async function getAliasesForUsers(userIds: string[], instance: Instance): Promise<ReservedAlias[]> {
+    if(userIds.length == 0) return [];
+
+    const db = firebaseAdmin.getFirestore();
+    const ref = db.collection('instances').doc(instance.id).collection('users');
+    const docs = (await ref.where('state', '==', 4).get()).docs;
+
+    const idSet = new Set(userIds);
+    const aliases: ReservedAlias[] = [];
+
+    for(let i = 0; i < docs.length; i++) {
+        const data = docs[i].data() as ReservedAlias;
+        if(data.nickname != null && idSet.has(data.for)) {
+            aliases.push(data);
+        }
+    }
+
+    return aliases;
 }
 
 export async function getUserByName(name: string, instance: Instance, resolveAlias: boolean = false) {
