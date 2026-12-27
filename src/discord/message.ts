@@ -15,6 +15,7 @@ import { getAuthority, Instance } from "../utils/instance";
 import { getWebhook } from "../utils/webhook";
 import { SafeError } from "../utils/error";
 import { findGameForChannel, isMainChat } from "../utils/mafia/context";
+import { checkSlowmodeBypass } from "../utils/mafia/slowmode";
 
 export async function messageCreateHandler(...[message, throws]: [...ClientEvents[Events.MessageCreate], throws?: boolean]) {
     try {
@@ -23,7 +24,10 @@ export async function messageCreateHandler(...[message, throws]: [...ClientEvent
 
         await bigbooms(message);
 
-        if(!('spoofed' in message)) await createMessage(message);
+        if(!('spoofed' in message)) {
+            await createMessage(message);
+            void checkSlowmodeBypass(message).catch(e => console.log(e));
+        }
 
         if (!message.content.startsWith("?") || message.content.length < 2 || message.content.replace(/\?/g, "").length == 0) return;
 

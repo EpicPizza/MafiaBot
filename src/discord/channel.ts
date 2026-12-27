@@ -1,6 +1,7 @@
 import { ChannelType, ClientEvents, Colors, EmbedBuilder, Events } from "discord.js";
 import { getSetup } from "../utils/setup";
 import { getAuthority } from "../utils/instance";
+import { clearSlowmodeChannel } from "../utils/mafia/slowmode";
 
 export async function channelCreateHandler(...[channel]: ClientEvents[Events.ChannelCreate]) {
     try {
@@ -43,6 +44,10 @@ export async function channelCreateHandler(...[channel]: ClientEvents[Events.Cha
 export async function channelUpdateHandler(...[oldChannel, newChannel]: ClientEvents[Events.ChannelUpdate]) {
      try {
         if (newChannel.type === ChannelType.DM) return;
+
+        if ('rateLimitPerUser' in newChannel && (!newChannel.rateLimitPerUser || newChannel.rateLimitPerUser <= 0)) {
+            clearSlowmodeChannel(newChannel.id);
+        }
 
         const instance = await getAuthority(newChannel.guildId ?? "---", false);
         if(instance == undefined) return;
