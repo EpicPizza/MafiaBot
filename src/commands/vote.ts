@@ -8,7 +8,7 @@ import { getEnabledExtensions } from "../utils/extensions";
 import { firebaseAdmin } from "../utils/firebase";
 import { capitalize, placeVote, removeVote, retrieveVotes, storeVotes, wipeVotes } from "../utils/mafia/fakevotes";
 import { getGameByID } from "../utils/mafia/games";
-import { getAliasesForUsers, getAllNicknames, getUsersArray, type User } from "../utils/mafia/user";
+import { getAliasesForUsers, getAllNicknames, getUserByName, getUsersArray, type User } from "../utils/mafia/user";
 import { formatAmbiguousCandidates, matchDirectVoteTarget, matchVoteTarget, type VoteMatchResult } from "../utils/mafia/fuzzyVote";
 import { TransactionResult, defaultVote, handleHammer } from "../utils/mafia/vote";
 import { getSetup } from "../utils/setup";
@@ -51,7 +51,8 @@ module.exports = {
                 return new Command()
                     .name('vote')
                     .description('Vote for a player.')
-                    .argument('[vote]', 'which player to vote for', fromZod(z.string().min(1).max(100)))  
+                    .argument('[vote]', 'which player to vote for', fromZod(z.string().min(1).max(100)))
+                    .option('--fuzzy', 'use fuzzy matching for player names');
             }
         },
         {
@@ -156,6 +157,8 @@ module.exports = {
 
         if(voter == undefined) throw new Error("You're not in this game?");
 
+        const useFuzzy = interaction.type == 'text' && interaction.program.getOptionValue('fuzzy') === true;
+
         let voting: User | undefined = undefined;
         let shouldReplyOnText = false;
 
@@ -168,8 +171,15 @@ module.exports = {
 
             let match: VoteMatchResult | null = matchDirectVoteTarget(player, aliveUsers, deadUsers);
             if(match == null) {
-                const aliases = await getAliasesForUsers(game.signups, interaction.instance);
-                match = matchVoteTarget(player, aliveUsers, deadUsers, aliases);
+                if(useFuzzy) {
+                    const aliases = await getAliasesForUsers(game.signups, interaction.instance);
+                    match = matchVoteTarget(player, aliveUsers, deadUsers, aliases);
+                } else {
+                    const exactAlias = await getUserByName(player, interaction.instance, true);
+                    match = exactAlias && aliveIds.has(exactAlias.id)
+                        ? { status: 'exact', user: exactAlias }
+                        : { status: 'none' };
+                }
             }
 
             if(match.status == 'none') throw new Error("Player not found!");
