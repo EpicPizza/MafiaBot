@@ -28,7 +28,8 @@ interface PlayerEvaluation {
 }
 
 const MENTION_REGEX = /^<@!?(\d+)>$/;
-const SNOWFLAKE_REGEX = /^\d+$/;
+const DIGITS_REGEX = /^\d+$/;
+const SNOWFLAKE_REGEX = /^\d{17,20}$/;
 
 const MAX_EDIT_DISTANCE = 3;
 const MIN_EDIT_SIMILARITY = 0.65;
@@ -36,6 +37,199 @@ const MIN_PREFIX_LENGTH = 2;
 const MIN_SUBSTRING_LENGTH = 4;
 const NEAR_PERFECT_MIN_LENGTH = 4;
 const AMBIGUOUS_SCORE_GAP = 0.10;
+const MAX_NUMBER_DIGITS = 8;
+const MAX_QUERY_VARIANTS = 16;
+
+const ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+const TEENS = ["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+const TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+
+interface NumberToken {
+    word: string;
+    kind: 'one' | 'oh' | 'teen' | 'ten' | 'hundred' | 'thousand';
+    value: number;
+}
+
+const NUMBER_TOKENS: NumberToken[] = ([
+    ...ONES.map((word, value): NumberToken => ({ word, kind: 'one', value })),
+    { word: 'oh', kind: 'oh', value: 0 },
+    ...TEENS.map((word, i): NumberToken => ({ word, kind: 'teen', value: 10 + i })),
+    ...TENS.slice(2).map((word, i): NumberToken => ({ word, kind: 'ten', value: (i + 2) * 10 })),
+    { word: 'hundred', kind: 'hundred', value: 100 },
+    { word: 'thousand', kind: 'thousand', value: 1000 },
+] satisfies NumberToken[]).sort((a, b) => b.word.length - a.word.length);
+
+function underThousandToWords(n: number): string {
+    if (n === 0) return "";
+    let out = "";
+    if (n >= 100) {
+        out += ONES[Math.floor(n / 100)] + "hundred";
+        n %= 100;
+    }
+    if (n >= 20) {
+        out += TENS[Math.floor(n / 10)];
+        if (n % 10 !== 0) out += ONES[n % 10];
+    } else if (n >= 10) {
+        out += TEENS[n - 10];
+    } else if (n > 0) {
+        out += ONES[n];
+    }
+    return out;
+}
+
+function cardinalToWords(n: number): string {
+    if (n === 0) return "zero";
+    let out = "";
+    if (n >= 1000) {
+        out += underThousandToWords(Math.floor(n / 1000)) + "thousand";
+        n %= 1000;
+    }
+    out += underThousandToWords(n);
+    return out;
+}
+
+/**
+ * Expands a digit sequence into its common spelled-out English word forms
+ * (digit-by-digit, zero/oh variant, cardinal, and 3-/4-digit grouped readings).
+ */
+export function numberToWordVariants(digits: string): string[] {
+    if (!DIGITS_REGEX.test(digits) || digits.length === 0 || digits.length > MAX_NUMBER_DIGITS) {
+        return [];
+    }
+
+    const variants = new Set<string>();
+
+    // Digit-by-digit ("1516" -> "onefiveonesix")
+    variants.add([...digits].map(d => ONES[Number(d)]).join(""));
+
+    // Digit-by-digit with '0' as "oh" ("604" -> "sixohfour")
+    if (digits.includes("0") && digits.length >= 2) {
+        variants.add([...digits].map(d => d === "0" ? "oh" : ONES[Number(d)]).join(""));
+    }
+
+    if (digits === "0" || !digits.startsWith("0")) {
+        const value = Number(digits);
+
+        if (value <= 999999) {
+            variants.add(cardinalToWords(value));
+        }
+
+        // 3-digit grouped reading ("254" -> "twofiftyfour")
+        if (digits.length === 3) {
+            const first = Number(digits[0]);
+            const rest = Number(digits.slice(1));
+            if (rest >= 10) {
+                variants.add(ONES[first] + cardinalToWords(rest));
+            }
+        }
+
+        // 4-digit pair reading ("1516" -> "fifteensixteen", "1500" -> "fifteenhundred", "2005" -> "twentyohfive")
+        if (digits.length === 4) {
+            const hi = Number(digits.slice(0, 2));
+            const lo = Number(digits.slice(2));
+            const hiWords = cardinalToWords(hi);
+            if (lo === 0) {
+                variants.add(hiWords + "hundred");
+            } else if (lo < 10) {
+                variants.add(hiWords + "oh" + ONES[lo]);
+                variants.add(hiWords + "zero" + ONES[lo]);
+            } else {
+                variants.add(hiWords + cardinalToWords(lo));
+            }
+        }
+    }
+
+    return [...variants];
+}
+
+/**
+ * Expands any digit runs inside a lowercased query into spelled-out word variants.
+ * Returns an empty array if the query contains no digits.
+ */
+export function expandQueryVariants(query: string): string[] {
+    if (!/\d/.test(query)) return [];
+
+    const parts = query.split(/(\d+)/).filter(p => p.length > 0);
+    let results = [""];
+
+    for (const part of parts) {
+        const choices = DIGITS_REGEX.test(part) ? numberToWordVariants(part) : [part];
+        if (choices.length === 0) return [];
+
+        const next: string[] = [];
+        for (const prefix of results) {
+            for (const choice of choices) {
+                next.push(prefix + choice);
+                if (next.length >= MAX_QUERY_VARIANTS) break;
+            }
+            if (next.length >= MAX_QUERY_VARIANTS) break;
+        }
+        results = next;
+    }
+
+    return results;
+}
+
+/**
+ * Parses a nickname made entirely of spelled-out English number words into its digit string
+ * (e.g. "onefiveonesix" -> "1516", "fifteensixteen" -> "1516", "sixohfour" -> "604").
+ * Returns null if the name is not a pure number-word nickname.
+ */
+export function wordsToDigits(name: string): string | null {
+    const lower = name.toLowerCase();
+    if (lower.length === 0) return null;
+
+    const tokens: NumberToken[] = [];
+    let pos = 0;
+
+    while (pos < lower.length) {
+        let matched: NumberToken | null = null;
+        for (const tok of NUMBER_TOKENS) {
+            if (lower.startsWith(tok.word, pos)) {
+                matched = tok;
+                break;
+            }
+        }
+        if (matched === null) return null;
+        tokens.push(matched);
+        pos += matched.word.length;
+    }
+
+    if (tokens.length === 0) return null;
+    // Don't treat "oh" / "ohoh" alone without any real number word as 0
+    if (tokens.every(t => t.kind === 'oh')) return null;
+
+    const hasScale = tokens.some(t => t.kind === 'hundred' || t.kind === 'thousand');
+    if (hasScale) {
+        let total = 0;
+        let current = 0;
+        for (const tok of tokens) {
+            if (tok.kind === 'thousand') {
+                total += (current === 0 ? 1 : current) * 1000;
+                current = 0;
+            } else if (tok.kind === 'hundred') {
+                current = (current === 0 ? 1 : current) * 100;
+            } else {
+                current += tok.value;
+            }
+        }
+        return String(total + current);
+    }
+
+    let out = "";
+    for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        const next = tokens[i + 1];
+        if (tok.kind === 'ten' && next && next.kind === 'one' && next.value > 0) {
+            out += String(tok.value + next.value);
+            i++;
+        } else {
+            out += String(tok.value);
+        }
+    }
+
+    return out;
+}
 
 /**
  * Optimal String Alignment (restricted Damerau-Levenshtein) distance.
@@ -73,13 +267,13 @@ export function damerauLevenshtein(a: string, b: string): number {
     return dp[m][n];
 }
 
-function evaluateName(query: string, target: string): NameEvaluation {
+function evaluateName(query: string, target: string, allowSubstring: boolean = true): NameEvaluation {
     const dist = damerauLevenshtein(query, target);
     const maxLen = Math.max(query.length, target.length);
     const editSim = maxLen === 0 ? 1 : 1 - dist / maxLen;
 
     const isPrefix = query.length >= MIN_PREFIX_LENGTH && target.startsWith(query);
-    const isSubstring = !isPrefix && query.length >= MIN_SUBSTRING_LENGTH && target.includes(query);
+    const isSubstring = allowSubstring && !isPrefix && query.length >= MIN_SUBSTRING_LENGTH && target.includes(query);
     const isEditMatch = query.length >= MIN_PREFIX_LENGTH && dist <= MAX_EDIT_DISTANCE && editSim >= MIN_EDIT_SIMILARITY;
     const isNearPerfectName = dist === 1 && maxLen >= NEAR_PERFECT_MIN_LENGTH;
 
@@ -125,11 +319,20 @@ export function matchDirectVoteTarget(
     if (trimmed.length === 0) return { status: 'none' };
 
     const mentionMatch = MENTION_REGEX.exec(trimmed);
-    const id = mentionMatch ? mentionMatch[1] : (SNOWFLAKE_REGEX.test(trimmed) ? trimmed : null);
-
-    if (id !== null) {
-        const user = aliveUsers.find(u => u.id === id);
+    if (mentionMatch) {
+        const user = aliveUsers.find(u => u.id === mentionMatch[1]);
         return user ? { status: 'exact', user } : { status: 'none' };
+    }
+
+    if (DIGITS_REGEX.test(trimmed)) {
+        const user = aliveUsers.find(u => u.id === trimmed);
+        if (user) return { status: 'exact', user };
+
+        const deadUser = deadUsers.find(u => u.id === trimmed);
+        if (deadUser) return { status: 'none' };
+
+        // Full Discord snowflake IDs (17-20 digits) should never fall through to fuzzy/number matching
+        if (SNOWFLAKE_REGEX.test(trimmed)) return { status: 'none' };
     }
 
     const q = trimmed.toLowerCase();
@@ -166,42 +369,99 @@ export function matchVoteTarget(
         }
     }
 
-    if (q.length < MIN_PREFIX_LENGTH) {
-        return { status: 'none' };
-    }
-
-    // Group aliases by alive player ID so nickname + aliases for the same player never conflict
+    // Group aliases by alive and dead player IDs
     const namesByPlayer = new Map<string, string[]>();
     for (const user of aliveUsers) {
         namesByPlayer.set(user.id, [user.nickname.toLowerCase()]);
     }
+    const deadNames: string[] = deadUsers.map(u => u.nickname.toLowerCase());
     for (const alias of aliases) {
+        const aliasName = alias.nickname.toLowerCase();
         const names = namesByPlayer.get(alias.for);
         if (names) {
-            names.push(alias.nickname.toLowerCase());
+            names.push(aliasName);
+        } else if (deadIds.has(alias.for)) {
+            deadNames.push(aliasName);
         }
+    }
+
+    const hasDigits = /\d/.test(q);
+    const isPureDigits = DIGITS_REGEX.test(q);
+    const queryWordVariants = hasDigits ? expandQueryVariants(q) : [];
+
+    // Exact number-word match (e.g. "1516" -> "onefiveonesix" / "fifteensixteen", "pizza2" -> "pizzatwo")
+    if (hasDigits && queryWordVariants.length > 0) {
+        const variantSet = new Set(queryWordVariants);
+        const exactNumberMatches: User[] = [];
+
+        for (const user of aliveUsers) {
+            const names = namesByPlayer.get(user.id) ?? [user.nickname.toLowerCase()];
+            const matched = names.some(name =>
+                variantSet.has(name) || (isPureDigits && wordsToDigits(name) === q)
+            );
+            if (matched) exactNumberMatches.push(user);
+        }
+
+        if (exactNumberMatches.length === 1) {
+            return { status: 'exact', user: exactNumberMatches[0] };
+        }
+        if (exactNumberMatches.length >= 2) {
+            exactNumberMatches.sort((a, b) => a.nickname.localeCompare(b.nickname));
+            return { status: 'ambiguous', candidates: exactNumberMatches };
+        }
+
+        // If the query is an exact number match for a dead player, don't fuzzy-redirect to an alive player
+        const exactDeadNumber = deadNames.some(name =>
+            variantSet.has(name) || (isPureDigits && wordsToDigits(name) === q)
+        );
+        if (exactDeadNumber) {
+            return { status: 'none' };
+        }
+    }
+
+    if (q.length < MIN_PREFIX_LENGTH) {
+        return { status: 'none' };
     }
 
     const evaluations: PlayerEvaluation[] = [];
 
     for (const user of aliveUsers) {
         const names = namesByPlayer.get(user.id) ?? [user.nickname.toLowerCase()];
-        let best = evaluateName(q, names[0]);
-        let minDist = best.dist;
-        let hasPrefix = best.isPrefix;
-        let hasNearPerfect = best.isNearPerfectName;
+        let best: NameEvaluation | null = null;
+        let minDist = Infinity;
+        let hasPrefix = false;
+        let hasNearPerfect = false;
 
-        for (let i = 1; i < names.length; i++) {
-            const evaluation = evaluateName(q, names[i]);
+        const record = (evaluation: NameEvaluation) => {
             if (evaluation.dist < minDist) minDist = evaluation.dist;
             if (evaluation.isPrefix) hasPrefix = true;
             if (evaluation.isNearPerfectName) hasNearPerfect = true;
-            if (isBetterEvaluation(evaluation, best)) {
+            if (best === null || isBetterEvaluation(evaluation, best)) {
                 best = evaluation;
+            }
+        };
+
+        for (const name of names) {
+            record(evaluateName(q, name));
+
+            if (hasDigits) {
+                for (const variant of queryWordVariants) {
+                    // Require at least 3 chars in raw query before allowing expanded-word substring match
+                    record(evaluateName(variant, name, q.length >= 3));
+                }
+
+                if (isPureDigits) {
+                    const digitForm = wordsToDigits(name);
+                    if (digitForm !== null) {
+                        record(evaluateName(q, digitForm));
+                    }
+                }
             }
         }
 
-        evaluations.push({ user, best, minDist, hasPrefix, hasNearPerfect });
+        if (best !== null) {
+            evaluations.push({ user, best, minDist, hasPrefix, hasNearPerfect });
+        }
     }
 
     const matches = evaluations.filter(e => e.best.isMatch);
