@@ -12,7 +12,7 @@ export const AssetAddCommand = {
 
     slash: new SlashCommandSubcommandBuilder()
         .setName('add')
-        .setDescription('Store an image or video as an asset.')
+        .setDescription('Store an image, video, or audio file as an asset.')
         .addStringOption(option =>
             option
                 .setName('name')
@@ -23,12 +23,12 @@ export const AssetAddCommand = {
         .addAttachmentOption(option =>
             option
                 .setName('file')
-                .setDescription('The image or video to store.')
+                .setDescription('The image, video, or audio file to store.')
         )
         .addStringOption(option =>
             option
                 .setName('url')
-                .setDescription('Link to the image or video to store (instead of a file).')
+                .setDescription('Link to the image, video, or audio file to store (instead of a file).')
         )
         .addStringOption(option =>
             option
@@ -42,7 +42,7 @@ export const AssetAddCommand = {
     text: () => {
         return new Command()
             .name('add')
-            .description('Store an image or video as an asset. Attach the file, reply to a message with one, or pass --url.')
+            .description('Store an image, video, or audio file as an asset. Attach the file, reply to a message with one, or pass --url.')
             .argument('<name...>', 'name of the asset', simpleJoin)
             .option('-p, --public', 'let anyone display or search it (default: mods only)')
             .option('-u, --url <url>', 'link to the file instead of an attachment', fromZod(z.string().url()));

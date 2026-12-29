@@ -142,3 +142,41 @@ Notes:
 
 - By declaring commandName as an array with all the individual command names, you remove the extension command prefix. Look at ./extensions/gambling.ts
 - Shorthands: useful for declaring one individual command without extension prefix, { name: the command name to be called by, to: which command to point to within the extension }. Look at ./extensions/whispers.ts
+
+## Subway Surfers Narration Videos
+
+Turn any Discord message (or custom text) into a vertical 9:16 Subway Surfers gameplay video with neural TTS narration and animated word-by-word captions. Restricted to mods.
+
+### Usage
+
+- **Message Context Menu:** Right-click any message → **Apps** → **Subway Surfers**
+- **Reply / Text Command:** Reply to a message with `?subway` (or pass text directly: `?subway -v guy -b subway1 -m chill your text here`). Flags: `-v, --voice <voice>`, `-b, --bg <background>`, and `-m, --music <track>` (pass `none` to disable music).
+- **Slash Command:** `/subway` with optional `text`, `message` (message ID or link in the current channel), `voice`, `background`, and `music`.
+
+Videos larger than the server's Discord upload limit automatically fall back to a Firebase Storage link.
+
+### VM Requirements
+
+Install `ffmpeg` (includes `ffprobe`) and a bold sans-serif font (such as DejaVu Sans) on the host VM:
+
+```bash
+sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+```
+
+### Adding Background Clips
+
+Background videos (`.mp4`, `.mov`, `.mkv`, `.webm`) are resolved in this order:
+
+1. `SUBWAY_BACKGROUND_PATH` env var pointing to a single video file.
+2. `SUBWAY_BACKGROUNDS_DIR` env var (or default `./assets/subway/`) containing one or more video clips.
+3. MafiaBot's asset system (`?asset add`) — upload a video asset named `subway` (or any name passed via `-b`/`background`), or add video assets to an asset group named `subway`.
+
+### Adding Background Music (Optional)
+
+If music tracks (`.mp3`, `.wav`, `.m4a`, `.ogg`, `.flac`, `.aac`, `.opus`) are configured, one is mixed quietly under the narration and faded out at the end. Tracks are resolved in this order:
+
+1. `SUBWAY_MUSIC_PATH` env var pointing to a single audio file.
+2. `SUBWAY_MUSIC_DIR` env var (or default `./assets/subway/music/`) containing one or more audio tracks.
+3. MafiaBot's asset system (`?asset add`) — upload an audio asset named `subway-music` (or any name passed via `-m`/`music`), or add audio assets to an asset group named `subway-music`.
+
+Optional env vars: `SUBWAY_COOLDOWN_MS` (per-user cooldown in ms, default `30000`), `SUBWAY_MUSIC_VOLUME` (music mix level `0.01`–`1.0`, default `0.15`).

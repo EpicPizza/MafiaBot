@@ -119,6 +119,28 @@ export async function findMessageAttachment(message: Message) {
     return referenced?.attachments.first();
 }
 
+const AUDIO_EXTENSION_TYPES: Record<string, string> = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".opus": "audio/opus",
+};
+
+function inferAudioContentType(filename: string, rawType: string): string {
+    const ext = filename.slice(filename.lastIndexOf(".")).toLowerCase();
+    const mapped = AUDIO_EXTENSION_TYPES[ext];
+    if(!mapped) return rawType;
+
+    if(rawType == 'application/octet-stream' || (ext == '.m4a' && rawType == 'video/mp4')) {
+        return mapped;
+    }
+
+    return rawType;
+}
+
 async function download(source: AssetSource) {
     const response = await fetch(source.url).catch(() => undefined);
     if(response == undefined || !response.ok) throw new Error("Couldn't download that file.");
@@ -127,8 +149,11 @@ async function download(source: AssetSource) {
 
     if(Number(response.headers.get('content-length') ?? 0) > MAX_UPLOAD) throw new Error(tooLarge);
 
-    const contentType = (response.headers.get('content-type') ?? 'application/octet-stream').split(";")[0].trim();
-    if(!contentType.startsWith('image/') && !contentType.startsWith('video/')) throw new Error(`Only images and videos can be stored (got ${contentType}).`);
+    const rawContentType = (response.headers.get('content-type') ?? 'application/octet-stream').split(";")[0].trim().toLowerCase();
+    const contentType = inferAudioContentType(source.filename, rawContentType);
+    if(!contentType.startsWith('image/') && !contentType.startsWith('video/') && !contentType.startsWith('audio/')) {
+        throw new Error(`Only images, videos, and audio files can be stored (got ${contentType}).`);
+    }
 
     const data = Buffer.from(await response.arrayBuffer());
     if(data.length > MAX_UPLOAD) throw new Error(tooLarge);
