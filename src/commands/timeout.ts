@@ -51,6 +51,10 @@ module.exports = {
     execute: async (interaction: Event<ChatInputCommandInteraction | TextCommand | ButtonInteraction>) => {
         interaction.inInstance();
 
+        if (!("customId" in interaction) && interaction.type != 'text') {
+            await interaction.deferReply({ ephemeral: true });
+        }
+
         const ctx = await getCommandGame(interaction);
 
         const global = ctx.state;
@@ -176,7 +180,7 @@ module.exports = {
 
             const embed = new EmbedBuilder()
                 .setTitle(`${user.nickname} has triggered a timeout.`)
-                .setDescription(`They have taken themselves out of the chat for the next 15 minutes, voting will be disabled for this duration. Please respect this time and give ${interaction.name} space. Please play with good sportmanship and be kind to you fellow players!\n${doSetFuture ? `\n-# Day will end at <t:${Math.round(newFutureTime / 1000)}:T> instead.` : ""}`)
+                .setDescription(`They have taken themselves out of the chat for the next 15 minutes, voting will be disabled for this duration. Please respect this time and give ${user.nickname} space. Please play with good sportmanship and be kind to you fellow players!\n${doSetFuture ? `\n-# Day will end at <t:${Math.round(newFutureTime / 1000)}:T> instead.` : ""}`)
                 .setColor(Colors.Red);
 
             await ctx.gameSetup.main.send({ content: `<@&${ctx.gameSetup.alive.id}>`, embeds: [embed] });
