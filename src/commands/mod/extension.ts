@@ -124,7 +124,7 @@ export const ExtensionCommand = {
             const ref = gameRef(interaction.instance, game.id);
 
             await ref.update({
-                extensions: FieldValue.arrayUnion(extension.substring(0, 1).toUpperCase() + extension.substring(1, extension.length).toLowerCase())
+                extensions: FieldValue.arrayUnion(enabling.name)
             });            
 
             if(interaction.type == 'text') {
@@ -135,14 +135,16 @@ export const ExtensionCommand = {
         } else if(command == "disable") {
             if(running) throw new Error("Cannot enable or disable extensions if the game has already started.");
 
-            if(disabled.find(disabledExtension => disabledExtension.name.toLowerCase() == extension.toLowerCase() )) throw new Error("Extension already disabled.");
+            const disabling = enabled.find(enabledExtension => enabledExtension.name.toLowerCase() == extension.toLowerCase() );
+
+            if(disabling == undefined || disabled.find(disabledExtension => disabledExtension.name.toLowerCase() == extension.toLowerCase() )) throw new Error("Extension already disabled.");
 
             const db = firebaseAdmin.getFirestore();
 
             const ref = gameRef(interaction.instance, game.id);
 
             await ref.update({
-                extensions: FieldValue.arrayRemove(extension.substring(0, 1).toUpperCase() + extension.substring(1, extension.length).toLowerCase())
+                extensions: FieldValue.arrayRemove(disabling.name)
             });     
 
             if(interaction.type == 'text') {

@@ -36,7 +36,7 @@ export async function messageCreateHandler(...[message, throws]: [...ClientEvent
         const name = message.content.substring(1, message.content.indexOf(" ") == -1 ? message.content.length : message.content.indexOf(" "));
 
         getAllExtensions().find(extension => {
-            if (extension.commandName == name) return true;
+            if (extension.commandName == name || extension.aliases?.includes(name)) return true;
 
             if (typeof extension.commandName == 'string' && extension.shorthands != undefined) {
                 const subcommand = extension.shorthands.find(shorthand => shorthand.name == name);

@@ -60,6 +60,7 @@ export type ExtensionInteraction = {
 export interface Extension {
     name: string,
     commandName: string,
+    aliases?: string[],
     shorthands?: { name: string, to: string }[],
     emoji: string,
     description: string,
@@ -116,6 +117,8 @@ export function getExtensionTextCommands() {
                 const group = new Command()
                     .name(extension.commandName)
                     .description(extension.description)
+
+                extension.aliases?.forEach(alias => group.alias(alias));
                     
                 extension.commands.forEach(command => {
                     const subcommand = command();

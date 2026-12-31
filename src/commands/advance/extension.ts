@@ -119,7 +119,7 @@ export const ExtensionCommand = {
             const ref = gameRef(interaction.instance, game.id);
 
             await ref.update({
-                extensions: FieldValue.arrayUnion(extension.substring(0, 1).toUpperCase() + extension.substring(1, extension.length).toLowerCase())
+                extensions: FieldValue.arrayUnion(enabling.name)
             });          
             
             if(start === true) {
@@ -143,7 +143,7 @@ export const ExtensionCommand = {
             const ref = gameRef(interaction.instance, game.id);
 
             await ref.update({
-                extensions: FieldValue.arrayRemove(extension.substring(0, 1).toUpperCase() + extension.substring(1, extension.length).toLowerCase())
+                extensions: FieldValue.arrayRemove(disabling.name)
             });     
 
             if(end === true) {
