@@ -68,6 +68,14 @@ export function graceRef(instance: Instance, game?: string | null) {
     return stateCollection(instance.id, activeGame(instance, game)).doc('grace');
 }
 
+export function timeoutsRef(instance: Instance, game?: string | null) {
+    return stateCollection(instance.id, activeGame(instance, game)).doc('timeouts');
+}
+
+export function pauseRef(instance: Instance, game?: string | null) {
+    return stateCollection(instance.id, activeGame(instance, game)).doc('pause');
+}
+
 export async function createGameState(instance: Instance, game: string, state: Partial<GameState>) {
     const collection = stateCollection(instance.id, game);
 
@@ -75,6 +83,8 @@ export async function createGameState(instance: Instance, game: string, state: P
         collection.doc('game').set({ ...defaultState, ...state } satisfies GameState),
         collection.doc('lock').set({ increment: false, when: null, type: false, grace: true }),
         collection.doc('grace').set({ when: null, type: false }),
+        collection.doc('timeouts').set({ active: {} }),
+        collection.doc('pause').set({ request: null }),
     ]);
 }
 

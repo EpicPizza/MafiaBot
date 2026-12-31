@@ -14,6 +14,7 @@ import { Subcommand } from "../../utils/subcommands";
 import { Instance } from "../../utils/instance";
 import { revokeMafiaAccess } from "../../utils/mafia/main";
 import { isAliveAnywhere, stateRef } from "../../utils/mafia/state";
+import { clearSelfTimeout } from "../../utils/mafia/timeout";
 import { getCommandGame, type GameContext } from "../../utils/mafia/context";
 
 export const KillCommand = {
@@ -104,6 +105,8 @@ export async function killPlayer(name: string, ctx: GameContext) {
             players: global.players.filter(player => player.id != user.id)
         })
     });
+
+    await clearSelfTimeout(instance, game.id, user.id).catch(() => undefined);
 
     await onRemove(ctx, user.id);
 }

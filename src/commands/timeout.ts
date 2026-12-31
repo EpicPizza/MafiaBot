@@ -1,27 +1,33 @@
 import { Command } from "commander";
 import { ActionRowBuilder, ButtonBuilder, ButtonInteraction, ButtonStyle, ChatInputCommandInteraction, Colors, EmbedBuilder, SlashCommandBuilder } from "discord.js";
-import { Data, Event, TextCommand } from '../discord';
-import { getFuture, getGrace, setFuture, setGrace } from "../utils/mafia/timing";
-import { removeReactions } from "../discord/helpers";
-import { killPlayer } from "./advance/kill";
 import { z } from "zod";
-import { grantMafiaAccess, revokeMafiaAccess, setupPlayer } from "../utils/mafia/main";
-import { getGameByID, getGameSetup } from "../utils/mafia/games";
-import { firebase } from "googleapis/build/src/apis/firebase";
-import { firebaseAdmin } from "../utils/firebase";
+import { Data, Event, TextCommand } from '../discord';
+import { removeReactions } from "../discord/helpers";
+import { getCommandGame } from "../utils/mafia/context";
+import {
+    MAX_TIMEOUT_MINUTES,
+    MIN_TIMEOUT_MINUTES,
+    formatDuration,
+    getActiveTimeout,
+    parseTimeoutDuration,
+    startSelfTimeout,
+} from "../utils/mafia/timeout";
 import { getUser } from "../utils/mafia/user";
-import { FieldValue } from "firebase-admin/firestore";
-import { stateRef } from "../utils/mafia/state";
-import { getCommandGame, type GameContext } from "../utils/mafia/context";
 
 module.exports = {
     data: [
-        { 
+        {
             type: 'slash',
             name: 'slash-timeout',
             command: new SlashCommandBuilder()
                 .setName("timeout")
-                .setDescription("Trigger a timeout. This will temporarily remove you from the game for 15 minutes and pause votes.")
+                .setDescription("Take a self-timeout. Temporarily removes your chat roles without leaving the game or pausing votes.")
+                .addStringOption(option =>
+                    option
+                        .setName("duration")
+                        .setDescription("How long to time yourself out (e.g. 15m, 30, 1h; default 15m, max 24h).")
+                        .setRequired(false)
+                )
         },
         {
             type: 'text',
@@ -29,21 +35,25 @@ module.exports = {
             command: () => {
                 return new Command()
                     .name('timeout')
-                    .description('Trigger a timeout. This will temporarily remove you from the game for 15 minutes and pause votes. This cannot be undone.')
+                    .description('Take a self-timeout. Temporarily removes your chat roles without leaving the game or pausing votes.')
+                    .argument('[duration...]', 'duration (e.g. 15m, 30, 1h; default 15m, max 24h)');
             }
         },
         {
             type: 'button',
-            name: 'button-confirm',
+            name: 'button-timeout-confirm',
             command: z.object({
-                name: z.literal('confirm'),
+                name: z.literal('timeout-confirm'),
+                u: z.string().min(1),
+                m: z.number().int().min(MIN_TIMEOUT_MINUTES).max(MAX_TIMEOUT_MINUTES),
             })
         },
         {
             type: 'button',
-            name: 'button-cancel',
+            name: 'button-timeout-cancel',
             command: z.object({
-                name: z.literal('cancel'),
+                name: z.literal('timeout-cancel'),
+                u: z.string().min(1),
             })
         },
     ] satisfies Data[],
@@ -56,52 +66,71 @@ module.exports = {
         }
 
         const ctx = await getCommandGame(interaction);
-
         const global = ctx.state;
-        
+
         if (!("customId" in interaction)) {
-            
-            // ask player to confirm
-            
+            const user = await getUser(interaction.user.id, interaction.instance);
+            if (!user) throw new Error("Player not found.");
+
+            const alive = global.players.find(player => player.id == user.id);
+            if (alive == undefined) throw new Error("You're not alive!");
+
+            const existing = await getActiveTimeout(ctx, user.id);
+            if (existing) {
+                throw new Error(`You are already in a timeout until <t:${Math.round(existing.endsAt / 1000)}:T>.`);
+            }
+
+            const rawDuration = interaction.type == 'text'
+                ? (interaction.program.processedArgs[0] as string[] | undefined)?.join(" ")
+                : interaction.options.getString("duration");
+
+            const durationMinutes = parseTimeoutDuration(rawDuration);
+            const durationLabel = formatDuration(durationMinutes);
+
             const embed = new EmbedBuilder()
-                .setTitle("Confirm Timeout")
-                .setDescription("This will temporarily remove you from the game for 15 minutes and pause votes. This cannot be undone.")
+                .setTitle("Confirm Self-Timeout")
+                .setDescription(`This will temporarily remove your chat roles for **${durationLabel}**. You will remain in the game and votes will not be paused. This cannot be undone.`)
                 .setColor(Colors.Red);
-    
+
             const row = new ActionRowBuilder<ButtonBuilder>()
                 .addComponents([
-                    new ButtonBuilder() 
-                        .setCustomId(JSON.stringify({name: "confirm"}))
+                    new ButtonBuilder()
+                        .setCustomId(JSON.stringify({ name: "timeout-confirm", u: interaction.user.id, m: durationMinutes }))
                         .setStyle(ButtonStyle.Danger)
-                        .setLabel("Confirm"),
-                    new ButtonBuilder() 
-                        .setCustomId(JSON.stringify({name: "cancel"}))
+                        .setLabel(`Confirm (${durationLabel})`),
+                    new ButtonBuilder()
+                        .setCustomId(JSON.stringify({ name: "timeout-cancel", u: interaction.user.id }))
                         .setStyle(ButtonStyle.Secondary)
                         .setLabel("Cancel"),
                 ]);
-            
-            if(interaction.type != 'text') {
+
+            if (interaction.type != 'text') {
                 await interaction.editReply({
                     embeds: [embed],
                     components: [row],
-                })
+                });
             } else {
                 await removeReactions(interaction.message);
-    
-                 await interaction.reply({
+
+                await interaction.reply({
                     embeds: [embed],
                     components: [row],
-                })
+                });
             }
-            
         } else {
-            const id = JSON.parse(interaction.customId);
+            const id = JSON.parse(interaction.customId) as
+                | { name: "timeout-confirm"; u: string; m: number }
+                | { name: "timeout-cancel"; u: string };
 
-            if(id.name == "cancel") {
+            if (id.u !== interaction.user.id) {
+                throw new Error("Only the player who ran this command can use these buttons.");
+            }
+
+            if (id.name == "timeout-cancel") {
                 const row = new ActionRowBuilder<ButtonBuilder>()
                     .addComponents([
-                        new ButtonBuilder() 
-                            .setCustomId(JSON.stringify({name: "cancel"}))
+                        new ButtonBuilder()
+                            .setCustomId(JSON.stringify({ name: "timeout-cancel", u: id.u }))
                             .setStyle(ButtonStyle.Secondary)
                             .setDisabled(true)
                             .setLabel("Cancelled"),
@@ -112,98 +141,39 @@ module.exports = {
                 });
 
                 return;
-            } else {
-                const row = new ActionRowBuilder<ButtonBuilder>()
-                    .addComponents([
-                        new ButtonBuilder() 
-                            .setCustomId(JSON.stringify({name: "confirm"}))
-                            .setStyle(ButtonStyle.Danger)
-                            .setDisabled(true)
-                            .setLabel("Confirmed"),
-                    ]);
-
-                await interaction.update({
-                    components: [row],
-                });
             }
 
-            const db = firebaseAdmin.getFirestore();
-            const ref = stateRef(interaction.instance, ctx.game.id);
-
-            const game = ctx.game;
-            const gameSetup = ctx.gameSetup;
-            
             const user = await getUser(interaction.user.id, interaction.instance);
-            if(!user) throw new Error("Player not found.");
+            if (!user) throw new Error("Player not found.");
 
             const alive = global.players.find(player => player.id == user.id);
-            if(alive == undefined) throw new Error("You're not alive!");
+            if (alive == undefined) throw new Error("You're not alive!");
 
-            const alignment = global.players.find(player => player.id == user.id)?.alignment ?? null;
+            const entry = await startSelfTimeout(ctx, user.id, id.m);
 
-            await db.runTransaction(async t => {
-                t.update(ref, {
-                    players: global.players.filter(player => player.id != user.id),
-                    grace: true,
-                })
+            const row = new ActionRowBuilder<ButtonBuilder>()
+                .addComponents([
+                    new ButtonBuilder()
+                        .setCustomId(JSON.stringify({ name: "timeout-confirm", u: id.u, m: id.m }))
+                        .setStyle(ButtonStyle.Danger)
+                        .setDisabled(true)
+                        .setLabel("Confirmed"),
+                ]);
+
+            await interaction.update({
+                components: [row],
             });
 
-            let main = await interaction.instance.setup.primary.guild.members.fetch(user.id).catch(() => undefined);
-            if(main != null) await main.roles.remove(ctx.gameSetup.alive);
-
-            let mafia = await interaction.instance.setup.tertiary.guild.members.fetch(user.id).catch(() => undefined);
-            const hadMafiaAccess = gameSetup.mafia.permissionOverwrites.cache.has(user.id);
-            if(mafia != null) {
-                if(hadMafiaAccess) await revokeMafiaAccess(mafia.id, interaction.instance.setup, gameSetup.mafia);
-                if(mafia.roles.cache.has(interaction.instance.setup.tertiary.access.id)) {
-                    await mafia.roles.remove(interaction.instance.setup.tertiary.access);
-                }
-            }
-
-            // set grace to 15 mins
-            let newGraceTime = new Date().valueOf() + 15 /* mins */ * 1000 /* ms per sec */ * 60 /* sec per min */;
-            let oldGrace = await getGrace(ctx);
-            if (oldGrace && oldGrace.when.valueOf() > newGraceTime) {
-            } else {
-                await setGrace(true, new Date(newGraceTime), ctx);
-            }
-            
-            // extend future
-            let newFutureTime = new Date().valueOf() + 30 /* mins */ * 1000 /* ms per sec */ * 60 /* sec per min */;
-            let oldFuture = await getFuture(ctx);
-            console.log("Old Future", oldFuture?.when.toLocaleTimeString());
-            console.log("New Future", new Date(newFutureTime).toLocaleTimeString());
-            let doSetFuture = oldFuture != undefined && newFutureTime > oldFuture.when.valueOf();
-            if (doSetFuture) {
-                await setFuture(new Date(newFutureTime), false, true, false, ctx);
-            }
+            const endsAtSec = Math.round(entry.endsAt / 1000);
+            const durationLabel = formatDuration(id.m);
 
             const embed = new EmbedBuilder()
-                .setTitle(`${user.nickname} has triggered a timeout.`)
-                .setDescription(`They have taken themselves out of the chat for the next 15 minutes, voting will be disabled for this duration. Please respect this time and give ${user.nickname} space. Please play with good sportmanship and be kind to you fellow players!\n${doSetFuture ? `\n-# Day will end at <t:${Math.round(newFutureTime / 1000)}:T> instead.` : ""}`)
-                .setColor(Colors.Red);
+                .setTitle(`${user.nickname} is taking a self-timeout.`)
+                .setDescription(`They have stepped away from chat for ${durationLabel} (until <t:${endsAtSec}:T>, <t:${endsAtSec}:R>). They remain in the game and voting continues normally. Please respect their space!`)
+                .setColor(Colors.Yellow);
 
-            await ctx.gameSetup.main.send({ content: `<@&${ctx.gameSetup.alive.id}>`, embeds: [embed] });
-            await interaction.instance.setup.secondary.logs.send(`<@&${interaction.instance.setup.secondary.mod.id}>, ${user.nickname} has triggered a 15 minute timeout.`);
-            
-            await new Promise(resolve => setTimeout(resolve, 15 /* mins */ * 60 /* secs per min */ * 1000 /* millseconds per second */));
-            // IMPORTANT! DO NOT RESTART MAFIABOT WHILE SOMEONE IS IN TIMEOUT
-
-            main = await interaction.instance.setup.primary.guild.members.fetch(user.id).catch(() => undefined);
-            if(main != null) await main.roles.add(ctx.gameSetup.alive);
-
-            mafia = await interaction.instance.setup.tertiary.guild.members.fetch(user.id).catch(() => undefined);
-            if(mafia != null) {
-                if(hadMafiaAccess) await grantMafiaAccess(mafia.id, interaction.instance.setup, gameSetup.mafia);
-                await mafia.roles.add(interaction.instance.setup.tertiary.access);
-            }
-
-            await ref.update({
-                players: FieldValue.arrayUnion({
-                    id: interaction.user.id,
-                    alignment: alignment,
-                })
-            });
+            await ctx.gameSetup.main.send({ embeds: [embed] });
+            await interaction.instance.setup.secondary.logs.send(`${user.nickname} triggered a ${durationLabel} self-timeout in ${ctx.game.name} (ends <t:${endsAtSec}:T>).`);
         }
     }
-}
+};

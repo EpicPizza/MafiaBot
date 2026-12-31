@@ -1,6 +1,7 @@
 import { ActivityType, ClientEvents, Events } from "discord.js";
 import client from "./client";
 import { checkFutureGrace, checkFutureLock } from "../utils/mafia/timing";
+import { checkExpiredTimeouts } from "../utils/mafia/timeout";
 import { dumpTracking, startup } from "../utils/mafia/tracking";
 import { updateStarboard } from "../utils/starboard";
 import { getAuthority, getCachedInstances, getInstance, getInstances } from "../utils/instance";
@@ -32,6 +33,7 @@ export async function clientReadyHandler(...[]: ClientEvents[Events.ClientReady]
                 await Promise.all(games.map(async ctx => {
                     await checkFutureLock(ctx);
                     await checkFutureGrace(ctx);
+                    await checkExpiredTimeouts(ctx);
                 }));
             }));
 
