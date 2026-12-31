@@ -24,6 +24,8 @@ jobs:
           name: build
           path: |
             build
+            package.json
+            package-lock.json
   deploy:
     name: Deploy
     needs: build
@@ -53,13 +55,12 @@ jobs:
           ssh_private_key: ${{ secrets.SSH_PRIVATE_KEY }}
           user: ${{ secrets.USERNAME }}
           command: |
+              set -eu
               pm2 list
-              pm2 stop mafia-bot
+              pm2 stop mafia-bot || true
               cd ../${{ secrets.USERNAME }}/MafiaBot
-              sudo rm -rf build build.zip
-              git restore .
-              git pull origin main
-              sudo npm i
+              sudo rm -rf build build.zip package.json package-lock.json
+              (git fetch origin main && git reset --hard origin/main) || true
               DOWNLOAD_URL=$(curl -sf \
                 -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
                 "https://api.github.com/repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
@@ -78,6 +79,8 @@ jobs:
                 -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
                 -o build.zip \
                 "$DOWNLOAD_URL"
-              unzip -o build.zip -d build
+              sudo rm -f package.json package-lock.json
+              unzip -o build.zip
               rm build.zip
+              sudo npm i
               pm2 restart mafia-bot
