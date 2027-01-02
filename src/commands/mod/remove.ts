@@ -8,7 +8,7 @@ import { getEnabledExtensions } from "../../utils/extensions";
 import { firebaseAdmin } from "../../utils/firebase";
 import { type Global } from '../../utils/global';
 import { Signups, getGameByID, getGameSetup } from "../../utils/mafia/games";
-import { setMafiaSpectator } from "../../utils/mafia/main";
+import { clearCoachesForPlayer, setMafiaSpectator, type Player } from "../../utils/mafia/main";
 import { canSpectate } from "../../utils/mafia/state";
 import { getUserByName } from "../../utils/mafia/user";
 import { checkMod } from "../../utils/mod";
@@ -16,7 +16,7 @@ import { Setup, getSetup } from "../../utils/setup";
 import { Subcommand } from "../../utils/subcommands";
 import { Instance } from "../../utils/instance";
 import { stateRef } from "../../utils/mafia/state";
-import { getCommandGame, type GameContext } from "../../utils/mafia/context";
+import { getCommandGame, updateCachedContext, type GameContext } from "../../utils/mafia/context";
 
 export const RemoveCommand = {
     name: "remove",
@@ -93,10 +93,20 @@ export async function removePlayer(name: string, ctx: GameContext) {
     const ref = stateRef(instance, game.id);
 
     await db.runTransaction(async t => {
+        const doc = await t.get(ref);
+        const current = (doc.data()?.players ?? global.players) as Player[];
+        const next = current.filter(player => player.id != user.id);
+
         t.update(ref, {
-            players: global.players.filter(player => player.id != user.id)
-        })
+            players: next
+        });
+
+        global.players = next;
     });
+
+    updateCachedContext(ctx);
+
+    await clearCoachesForPlayer(user.id, ctx, { restoreSpectator: true });
 
     await onRemove(ctx, user.id);
 }

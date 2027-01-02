@@ -134,21 +134,40 @@ export function coachKeepsSpectator(coaches: (Coach | string)[] | undefined, coa
     return entries.length > 0 && entries.every(coach => typeof coach != 'string' && coach.spectator === true);
 }
 
-// Whether someone is coaching any started game without retaining spectator permissions. `except` skips a game that is ending.
+// True when the user has an active coach entry in this game that does not retain spectator permissions.
+// When `alivePlayerIds` is given, entries for dead/removed players are ignored.
+export function hasBlockingCoachEntry(coaches: (Coach | string)[] | undefined, coachId: string, alivePlayerIds?: Set<string>): boolean {
+    return (coaches ?? []).some(coach => {
+        if(typeof coach == 'string') return coach == coachId;
+        if(coach.id != coachId || coach.spectator === true) return false;
+        return alivePlayerIds == undefined || coach.player == null || alivePlayerIds.has(coach.player);
+    });
+}
+
+// Whether someone is coaching an alive player (or untargeted) in any started game without retaining spectator permissions.
+// `except` skips a game that is ending.
 export async function isCoachingAnywhere(id: string, instance: Instance, except?: string | null) {
     const games = (await getActiveGameDocs(instance.id)).filter(game => {
         if(game.id == except) return false;
 
         const coaches = game.data().coaches as (Coach | string)[] | undefined;
 
-        return getCoachIds(coaches).includes(id) && !coachKeepsSpectator(coaches, id);
+        return hasBlockingCoachEntry(coaches, id);
     });
 
     if(games.length == 0) return false;
 
     const states = await Promise.all(games.map(game => stateCollection(instance.id, game.id).doc('game').get()));
 
-    return states.some(state => (state.data() as GameState | undefined)?.started == true);
+    return states.some((state, index) => {
+        const data = state.data() as GameState | undefined;
+        if(data?.started != true) return false;
+
+        const coaches = games[index].data().coaches as (Coach | string)[] | undefined;
+        const aliveIds = new Set(data.players.map(player => player.id));
+
+        return hasBlockingCoachEntry(coaches, id, aliveIds);
+    });
 }
 
 // Someone alive in or coaching a started game (unless retaining spectator) gets no spectator access until they're out of every started game.

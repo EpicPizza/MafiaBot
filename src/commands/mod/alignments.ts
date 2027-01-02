@@ -11,7 +11,7 @@ import { getUser, getUsers } from "../../utils/mafia/user";
 import { Setup, getSetup } from "../../utils/setup";
 import { Subinteraction } from "../../utils/subcommands";
 import { Instance } from "../../utils/instance";
-import { coachKeepsSpectator, getCoachesForPlayer, stateRef } from "../../utils/mafia/state";
+import { getCoachesForPlayer, hasBlockingCoachEntry, stateRef } from "../../utils/mafia/state";
 import { getCommandGame, type GameContext } from "../../utils/mafia/context";
 import type { Player } from "../../utils/mafia/main";
 
@@ -169,10 +169,11 @@ export async function addMafiaPlayer(player: Player, ctx: GameContext): Promise<
 
     const inServer = await grantMafiaChatAccess(user.id, ctx);
 
+    const alivePlayerIds = new Set(ctx.state.players.map(p => p.id));
     const coachIds = getCoachesForPlayer(ctx.game.coaches, user.id).filter(id => id != user.id);
     const coaches = await Promise.all(coachIds.map(async id => ({
         id,
-        inServer: await grantMafiaChatAccess(id, ctx, { keepSpectator: coachKeepsSpectator(ctx.game.coaches, id) }),
+        inServer: await grantMafiaChatAccess(id, ctx, { keepSpectator: !hasBlockingCoachEntry(ctx.game.coaches, id, alivePlayerIds) }),
     })));
 
     return { inServer, coaches };

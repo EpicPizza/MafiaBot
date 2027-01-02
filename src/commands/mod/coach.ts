@@ -10,30 +10,12 @@ import { channelOf, findGameForChannel, getGameContext, labelReplies, type GameC
 import { getActiveGameDocs } from "../../utils/mafia/gameCache";
 import { gameRef, getGameByName, type Signups } from "../../utils/mafia/games";
 import { type RoleQueue } from "../../utils/mafia/invite";
-import { revokeMafiaAccess, setupCoachOnChannel } from "../../utils/mafia/main";
-import { coachKeepsSpectator, isGameStarted, type Coach } from "../../utils/mafia/state";
+import { isPlayerInMafiaChat, revokeMafiaAccess, setupCoachOnChannel } from "../../utils/mafia/main";
+import { hasBlockingCoachEntry, isGameStarted, type Coach } from "../../utils/mafia/state";
 import { getUser, getUserByChannel, getUserByName, type User } from "../../utils/mafia/user";
 import { Subcommand } from "../../utils/subcommands";
 import { fromZod } from '../../utils/text';
 import { grantMafiaChatAccess } from "./alignments";
-
-async function isPlayerInMafiaChat(playerId: string, ctx: GameContext): Promise<boolean> {
-    const alivePlayer = ctx.state.players.find(player => player.id == playerId);
-    if(!alivePlayer) return false;
-
-    if(ctx.state.day >= 1 && alivePlayer.alignment == 'mafia') return true;
-    if(ctx.gameSetup.mafia.permissionOverwrites.cache.has(playerId)) return true;
-
-    const queuedMafia = await firebaseAdmin.getFirestore()
-        .collection('instances').doc(ctx.instance.id)
-        .collection('roles')
-        .where('id', '==', playerId)
-        .where('server', '==', 'tertiary')
-        .where('game', '==', ctx.game.id)
-        .get();
-
-    return queuedMafia.docs.some(doc => (doc.data() as RoleQueue).permissions?.channel == ctx.gameSetup.mafia.id);
-}
 
 async function resolveCoachGame(
     gameArg: string | undefined,
@@ -450,7 +432,8 @@ export const CoachCommand = {
             updatedCoaches = await upsertCoach(interaction.instance, game.id, coachEntry);
         }
 
-        const keepSpectator = updatedCoaches != undefined ? coachKeepsSpectator(updatedCoaches, coachUser.id) : spectator;
+        const alivePlayerIds = runningCtx ? new Set(runningCtx.state.players.map(p => p.id)) : undefined;
+        const keepSpectator = updatedCoaches != undefined ? !hasBlockingCoachEntry(updatedCoaches, coachUser.id, alivePlayerIds) : spectator;
 
         const { deadInvite } = await setupCoachOnChannel(coachUser.id, targetChannel, interaction.instance, game?.id ?? null, { keepSpectator });
 

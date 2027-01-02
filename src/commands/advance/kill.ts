@@ -12,10 +12,10 @@ import { getUserByName } from "../../utils/mafia/user";
 import { getSetup, Setup, } from "../../utils/setup";
 import { Subcommand } from "../../utils/subcommands";
 import { Instance } from "../../utils/instance";
-import { revokeMafiaAccess } from "../../utils/mafia/main";
+import { clearCoachesForPlayer, revokeMafiaAccess, type Player } from "../../utils/mafia/main";
 import { isAliveAnywhere, stateRef } from "../../utils/mafia/state";
 import { clearSelfTimeout } from "../../utils/mafia/timeout";
-import { getCommandGame, type GameContext } from "../../utils/mafia/context";
+import { getCommandGame, updateCachedContext, type GameContext } from "../../utils/mafia/context";
 
 export const KillCommand = {
     name: "kill",
@@ -101,10 +101,20 @@ export async function killPlayer(name: string, ctx: GameContext) {
     const ref = stateRef(instance, game.id);
 
     await db.runTransaction(async t => {
+        const doc = await t.get(ref);
+        const current = (doc.data()?.players ?? global.players) as Player[];
+        const next = current.filter(player => player.id != user.id);
+
         t.update(ref, {
-            players: global.players.filter(player => player.id != user.id)
-        })
+            players: next
+        });
+
+        global.players = next;
     });
+
+    updateCachedContext(ctx);
+
+    await clearCoachesForPlayer(user.id, ctx, { restoreSpectator: false });
 
     await clearSelfTimeout(instance, game.id, user.id).catch(() => undefined);
 

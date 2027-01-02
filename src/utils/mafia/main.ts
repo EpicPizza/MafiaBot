@@ -12,7 +12,7 @@ import { GameSetup, Signups, gameRef, getGameByID, getGameByName, getGameSetup, 
 import { invitePlayerToServers, onjoin, pruneRoleQueue, type RoleQueue } from "./invite";
 import { User, getPlayerObjects, getUser, getUsersArray } from "./user";
 import { Instance } from "../instance";
-import { canSpectate, coachKeepsSpectator, createGameState, getCoachIds, getCoachesForPlayer, isAliveAnywhere, isCoachingAnywhere, isGameStarted, settingsRef, stateRef } from "./state";
+import { canSpectate, coachKeepsSpectator, createGameState, getCoachIds, getCoachesForPlayer, isAliveAnywhere, isCoachingAnywhere, isGameStarted, settingsRef, stateRef, type Coach } from "./state";
 import { channelOf, clearRunningCache, getGameContext, getRunningGame, labelReplies, updateCachedContext, clearCachedContext, type GameContext } from "./context";
 import { refreshVoteBoard } from "./voteBoard";
 import { getActiveGameDocs } from "./gameCache";
@@ -957,6 +957,94 @@ export async function clearPlayer(id: string, ctx: GameContext) {
     }
 
     promises.push(setMafiaSpectator(mafiaPlayer, id, userProfile, ctx, true));
+
+    const results = await Promise.allSettled(promises);
+
+    const fails = results.filter(result => result.status == "rejected");
+
+    if(fails.length > 0) {
+        console.log(fails);
+
+        throw new Error(fails.reduce<string>((accum, current) => accum + (current as unknown as PromiseRejectedResult).reason + "\n", ""));
+    }
+}
+
+export async function isPlayerInMafiaChat(playerId: string, ctx: GameContext): Promise<boolean> {
+    const alivePlayer = ctx.state.players.find(player => player.id == playerId);
+    if(!alivePlayer) return false;
+
+    if(ctx.state.day >= 1 && alivePlayer.alignment == 'mafia') return true;
+    if(ctx.gameSetup.mafia.permissionOverwrites.cache.has(playerId)) return true;
+
+    const queuedMafia = await firebaseAdmin.getFirestore()
+        .collection('instances').doc(ctx.instance.id)
+        .collection('roles')
+        .where('id', '==', playerId)
+        .where('server', '==', 'tertiary')
+        .where('game', '==', ctx.game.id)
+        .get();
+
+    return queuedMafia.docs.some(doc => (doc.data() as RoleQueue).permissions?.channel == ctx.gameSetup.mafia.id);
+}
+
+// Updates coaches of a player who was just removed/killed (after state.players has been updated).
+// Revokes mafia chat access if the coach no longer needs it in this game, and (when restoreSpectator is true)
+// restores spectator roles if the coach is no longer alive in or coaching any started game.
+export async function clearCoachesForPlayer(playerId: string, ctx: GameContext, options?: { restoreSpectator?: boolean }) {
+    const { instance, game, gameSetup } = ctx;
+    const setup = instance.setup;
+    const restoreSpectator = options?.restoreSpectator ?? true;
+
+    const coachIds = getCoachesForPlayer(game.coaches, playerId).filter(id => id != playerId);
+    if(coachIds.length == 0) return;
+
+    const promises = coachIds.map(async coachId => {
+        const hasUntargetedEntry = (game.coaches ?? []).some(c =>
+            typeof c == 'string' ? c == coachId : c.id == coachId && c.player == null
+        );
+
+        const otherCoachedPlayers = (game.coaches ?? [])
+            .filter((c): c is Coach => typeof c != 'string' && c.id == coachId && c.player != null && c.player != playerId)
+            .map(c => c.player!);
+
+        const stillNeedsMafia = hasUntargetedEntry
+            || await isPlayerInMafiaChat(coachId, ctx)
+            || (await Promise.all(otherCoachedPlayers.map(id => isPlayerInMafiaChat(id, ctx)))).some(Boolean);
+
+        if(!stillNeedsMafia) {
+            await revokeMafiaAccess(coachId, setup, gameSetup.mafia);
+
+            const queuedMafia = await firebaseAdmin.getFirestore()
+                .collection('instances').doc(instance.id)
+                .collection('roles')
+                .where('id', '==', coachId)
+                .where('server', '==', 'tertiary')
+                .where('game', '==', game.id)
+                .get();
+
+            await Promise.all(queuedMafia.docs.map(async doc => {
+                if((doc.data() as RoleQueue).permissions?.channel == gameSetup.mafia.id) {
+                    await doc.ref.delete().catch(ignoreNotFound);
+                }
+            }));
+        }
+
+        if(restoreSpectator && await canSpectate(coachId, instance)) {
+            const [deadMember, mafiaMember] = await Promise.all([
+                setup.secondary.guild.members.fetch(coachId).catch(() => undefined),
+                setup.tertiary.guild.members.fetch(coachId).catch(() => undefined),
+            ]);
+
+            await Promise.all([
+                deadMember && !deadMember.roles.cache.has(setup.secondary.spec.id)
+                    ? deadMember.roles.add(setup.secondary.spec)
+                    : Promise.resolve(),
+                mafiaMember && !mafiaMember.roles.cache.has(setup.tertiary.spec.id)
+                    ? mafiaMember.roles.add(setup.tertiary.spec)
+                    : Promise.resolve(),
+            ]);
+        }
+    });
 
     const results = await Promise.allSettled(promises);
 
